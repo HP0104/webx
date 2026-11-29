@@ -234,15 +234,24 @@ export async function listGofileAccountFiles(gofileToken) {
 
   const generateWT = await ensureGofileWtGenerator();
 
-  const accRes = await fetch('https://api.gofile.io/accounts/website', {
-    headers: { Authorization: `Bearer ${token}` }
-  });
-  const accJson = await accRes.json().catch(() => null);
-  if (!accRes.ok || accJson?.status !== 'ok' || !accJson?.data?.rootFolder) {
-    throw new Error(`Không lấy được thông tin tài khoản Gofile (${accJson?.status || accRes.status}).`);
-  }
+  const rootCacheKey = `web18p_gofile_root_${token.slice(0, 8)}`;
+  let rootFolderId = localStorage.getItem(rootCacheKey) || '';
 
-  const rootFolderId = accJson.data.rootFolder;
+  if (!rootFolderId) {
+    const accRes = await fetch('https://api.gofile.io/accounts/website', {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    const accJson = await accRes.json().catch(() => null);
+    if (!accRes.ok || accJson?.status !== 'ok' || !accJson?.data?.rootFolder) {
+      const apiStatus = accJson?.status || accRes.status;
+      if (apiStatus === 'error-rateLimit' || accRes.status === 429) {
+        throw new Error('Gofile đang tạm giới hạn tần suất từ IP hiện tại (error-rateLimit). Hãy đợi 5–15 phút hoặc đổi IP/4G rồi bấm Quét lại.');
+      }
+      throw new Error(`Không lấy được thông tin tài khoản Gofile (${apiStatus}).`);
+    }
+    rootFolderId = accJson.data.rootFolder;
+    localStorage.setItem(rootCacheKey, rootFolderId);
+  }
   const folders = [];
   const files = [];
   const visited = new Set();
@@ -270,7 +279,11 @@ export async function listGofileAccountFiles(gofileToken) {
       });
       const json = await res.json().catch(() => null);
       if (!res.ok || json?.status !== 'ok' || !json?.data) {
-        throw new Error(`Lỗi đọc thư mục Gofile (${json?.status || res.status}).`);
+        const apiStatus = json?.status || res.status;
+        if (apiStatus === 'error-rateLimit' || res.status === 429) {
+          throw new Error('Gofile đang tạm giới hạn tần suất từ IP hiện tại (error-rateLimit). Hãy đợi 5–15 phút hoặc đổi IP/4G rồi bấm Quét lại.');
+        }
+        throw new Error(`Lỗi đọc thư mục Gofile (${apiStatus}).`);
       }
 
       const data = json.data;
