@@ -79,6 +79,8 @@ function GameForm({
         developer: webData.developer || '',
         releaseDate: webData.releaseDate || '',
         systemRequirements: webData.systemRequirements || '',
+        androidSupport: webData.androidSupport || '',
+        androidGuide: webData.androidGuide || '',
         screenshots: Array.isArray(webData.screenshots) && webData.screenshots.length ? webData.screenshots : prev.screenshots,
         rating: webData.rating || 5.0,
         downloads: webData.downloads || Math.floor(Math.random() * 500) + 15,
@@ -91,10 +93,16 @@ function GameForm({
         is18Android: Boolean(webData.is18Android)
       }));
 
+      const androidBadge =
+        webData.androidSupport === 'native'
+          ? 'Android: Có bản chơi trực tiếp'
+          : webData.androidSupport === 'emulator'
+            ? 'Android: Chơi qua giả lập'
+            : 'Android: Chỉ PC / Khó chạy';
       const imageCount = (webData.image ? 1 : 0) + (Array.isArray(webData.screenshots) ? webData.screenshots.length : 0);
       setAiSearchStatus({
         type: webData.aiWarning ? 'warn' : 'success',
-        text: `Nguồn: ${webData.sourceLabel || 'Gemini AI'} • Ảnh tìm được: ${imageCount}${webData.aiWarning ? ` • Lưu ý: ${webData.aiWarning}` : ''}`
+        text: `Nguồn: ${webData.sourceLabel || 'Gemini AI'} • Ảnh: ${imageCount} • ${androidBadge}${webData.aiWarning ? ` • Lưu ý: ${webData.aiWarning}` : ''}`
       });
     } catch (error) {
       setAiSearchStatus({ type: 'error', text: `Lỗi Gemini: ${error.message}` });
@@ -560,6 +568,34 @@ function GameForm({
 
         <textarea className="input-field" placeholder="Mô tả" rows="3" value={newGame.description} onChange={e => setNewGame({...newGame, description: e.target.value})} required />
         <textarea className="input-field" placeholder="Cấu hình hệ thống" rows="2" value={newGame.systemRequirements} onChange={e => setNewGame({...newGame, systemRequirements: e.target.value})} />
+
+        {/* Hỗ trợ & cách chơi trên Android */}
+        <div style={{ padding: '0.85rem', border: '1px solid var(--color-border)', borderRadius: '8px', backgroundColor: 'rgba(255,255,255,0.02)', display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+            <label style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--color-text-light)' }}>
+              Khả năng chơi trên Android &amp; Hướng dẫn
+            </label>
+            <select
+              className="input-field"
+              value={newGame.androidSupport || ''}
+              onChange={e => setNewGame({ ...newGame, androidSupport: e.target.value })}
+              style={{ margin: 0, width: 'auto', minWidth: '220px', fontSize: '0.8rem', padding: '0.35rem 0.6rem' }}
+            >
+              <option value="">-- Chưa kiểm tra --</option>
+              <option value="native">Chơi trực tiếp (Có bản Android / APK)</option>
+              <option value="emulator">Chơi qua giả lập (JoiPlay / Winlator)</option>
+              <option value="pc_only">Chỉ chơi trên PC</option>
+            </select>
+          </div>
+          <textarea
+            className="input-field"
+            placeholder="Hướng dẫn cách chơi trên Android (tự điền bởi Gemini hoặc nhập tay)..."
+            rows="2"
+            value={newGame.androidGuide || ''}
+            onChange={e => setNewGame({ ...newGame, androidGuide: e.target.value })}
+            style={{ margin: 0, fontSize: '0.84rem' }}
+          />
+        </div>
 
         {/* Upload lên Gofile + Rút gọn Link4M + Tự đẩy lên Web */}
         <div style={{ padding: '1rem', border: '1px solid rgba(26, 159, 255, 0.35)', borderRadius: '8px', backgroundColor: 'rgba(26, 159, 255, 0.04)', display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>

@@ -662,19 +662,23 @@ const hasAdultSignal = (gameName, info) => {
 };
 
 const translateGameInfoWithGemini = async (apiKey, info, sourceLabel) => {
-  const prompt = `Bạn chỉ được dùng dữ liệu game từ ${sourceLabel} bên dưới để dịch/tóm tắt. Không bịa thêm chi tiết không có trong dữ liệu.
+  const prompt = `Bạn chỉ được dùng dữ liệu game từ ${sourceLabel} bên dưới để dịch/tóm tắt, đồng thời dùng Google Search (nếu cần) để kiểm tra xem game "${info.title}" có bản Android (APK) hay chơi được trên Android qua giả lập (JoiPlay / Winlator / MaldiVes...) không.
 Trả lời hoàn toàn bằng tiếng Việt, trừ tên riêng.
 Mục tiêu:
 - description: mô tả tiếng Việt tự nhiên 3-5 câu, đúng theo dữ liệu nguồn.
 - systemRequirements: dịch cấu hình hệ thống sang tiếng Việt, giữ thông số kỹ thuật (nếu nguồn không có, viết ngắn gọn cấu hình PC tối thiểu phù hợp thể loại).
 - tags: giữ thể loại/nền tảng ngắn gọn, có thể giữ tên tiếng Anh quen thuộc như Visual Novel, RPG, 18+.
-- platforms: mảng gồm "PC" và/hoặc "Android" dựa theo dữ liệu nguồn.
-Chỉ trả về JSON object hợp lệ:
+- platforms: mảng gồm "PC" và/hoặc "Android" nếu thực sự có bản chính thức cho nền tảng đó.
+- androidSupport: chỉ nhận 1 trong 3 giá trị: "native" (có bản APK/Android chính thức hoặc port Android chơi trực tiếp), "emulator" (không có APK nhưng có thể chơi trên Android qua giả lập như JoiPlay cho Ren'Py/RPG Maker/HTML hoặc Winlator cho game Windows nhẹ), hoặc "pc_only" (chỉ chơi trên PC / quá nặng cho điện thoại).
+- androidGuide: 1-2 câu tiếng Việt nêu rõ Android có chơi được không và cách chơi cụ thể (ví dụ: cài trực tiếp file APK, hoặc dùng JoiPlay + plugin Ren'Py/RPGM, hoặc giả lập Winlator nếu máy mạnh, hoặc chỉ hỗ trợ PC).
+Chỉ trả về DUY NHẤT JSON object hợp lệ (không thêm giải thích ngoài JSON):
 {
   "description": "string",
   "systemRequirements": "string",
   "tags": ["PC"],
-  "platforms": ["PC"]
+  "platforms": ["PC"],
+  "androidSupport": "native | emulator | pc_only",
+  "androidGuide": "string"
 }
 
 Dữ liệu nguồn (${sourceLabel}):
@@ -691,15 +695,14 @@ ${JSON.stringify({
     apiKey,
     prompt,
     temperature: 0.15,
-    useSearch: false
+    useSearch: true
   });
   return parsed;
 };
 
 const generateCommunityGameInfoWithGemini = async (apiKey, gameName, existingInfo) => {
   const prompt = `Bạn là chuyên gia cơ sở dữ liệu game PC/Android, đặc biệt là game indie và game trên itch.io, F95Zone, Patreon, Steam.
-Hãy dùng công cụ tìm kiếm Google để tra cứu thông tin CÓ THẬT về tựa game "${gameName}".
-Nếu là game 18+ (Adult game, Visual Novel, Ren'Py, RPG Maker...), hãy tìm từ itch.io, F95Zone, Patreon hoặc Steam.
+Hãy dùng công cụ tìm kiếm Google để tra cứu thông tin CÓ THẬT về tựa game "${gameName}", bao gồm cả việc kiểm tra xem game này dùng engine gì (Ren'Py, RPG Maker, Unity, Unreal, HTML...) và **Android có chơi được không, chơi bằng cách nào** (có bản APK Android chính thức trên F95Zone/itch.io/Patreon, hay chơi qua JoiPlay + plugin, hay giả lập Winlator, hay chỉ chơi trên PC).
 KHÔNG ĐƯỢC bịa link ảnh: chỉ điền URL ảnh trực tiếp (.jpg/.png/.webp) mà bạn thực sự tìm thấy trong kết quả tìm kiếm (ví dụ img.itch.zone, steamstatic.com, attachments.f95zone.to); nếu không chắc chắn, để rỗng "".
 
 Hãy trả về DUY NHẤT một JSON object hợp lệ (không thêm chữ giải thích ngoài JSON):
@@ -711,6 +714,8 @@ Hãy trả về DUY NHẤT một JSON object hợp lệ (không thêm chữ gi�
   "systemRequirements": "Cấu hình PC tối thiểu bằng tiếng Việt",
   "tags": ["PC", "18+", "Visual Novel"],
   "platforms": ["PC"],
+  "androidSupport": "native | emulator | pc_only",
+  "androidGuide": "1-2 câu tiếng Việt ghi rõ Android có chơi được không và chơi bằng cách nào (VD: Tải bản APK cài trực tiếp / Chơi trên Android qua app JoiPlay + Plugin tương ứng / Chạy giả lập PC qua Winlator / Hiện chỉ hỗ trợ PC).",
   "image": "URL ảnh bìa thực tế tìm được hoặc rỗng",
   "screenshots": [],
   "source": "URL trang gốc tìm được hoặc rỗng"
@@ -882,9 +887,23 @@ export const searchSteamThenTranslateGameInfo = async (apiKey, input) => {
     ? aiResult.platforms.map(p => String(p).toLowerCase())
     : [];
   const tagText = finalTags.join(' ').toLowerCase();
-  const is18Android = Boolean(baseInfo.platforms?.android) ||
+  const hasNativeAndroidSignal = Boolean(baseInfo.platforms?.android) ||
     aiPlatforms.some(p => p.includes('android')) ||
     /\bandroid\b|\bapk\b/.test(`${query.toLowerCase()} ${tagText}`);
+
+  const rawAndroidSupport = String(aiResult.androidSupport || '').toLowerCase().trim();
+  const androidSupport = ['native', 'emulator', 'pc_only'].includes(rawAndroidSupport)
+    ? rawAndroidSupport
+    : (hasNativeAndroidSignal ? 'native' : /\bvisual novel|ren'?py|rpg maker\b/i.test(`${tagText} ${aiResult.description || ''}`) ? 'emulator' : 'pc_only');
+
+  const defaultAndroidGuide = androidSupport === 'native'
+    ? 'Hỗ trợ chơi trực tiếp trên Android (cài đặt file APK dành cho Android nếu bản tải có kèm).'
+    : androidSupport === 'emulator'
+      ? 'Không có bản APK riêng nhưng có thể chơi bản PC trên Android thông qua trình giả lập như JoiPlay (kèm plugin Ren\'Py/RPG Maker) hoặc Winlator.'
+      : 'Game thiết kế cho PC Windows; trên Android không có bản chính thức (chỉ có thể thử qua Winlator nếu máy Android chip Snapdragon mạnh).';
+
+  const androidGuide = cleanText(aiResult.androidGuide || '') || defaultAndroidGuide;
+  const is18Android = androidSupport === 'native' || hasNativeAndroidSignal;
   const is18Pc = Boolean(baseInfo.platforms?.pc ?? true) ||
     aiPlatforms.some(p => p.includes('pc') || p.includes('windows'));
 
@@ -909,6 +928,8 @@ export const searchSteamThenTranslateGameInfo = async (apiKey, input) => {
     screenshots: verifiedImages.length > 1 ? verifiedImages.slice(1) : (baseInfo.screenshots || []),
     description: cleanText(aiResult.description || fallbackDescription),
     systemRequirements: cleanText(aiResult.systemRequirements || baseInfo.systemRequirements || getDefaultSystemRequirements(finalTags)),
+    androidSupport,
+    androidGuide,
     releaseDate,
     tags: finalTags,
     price: 0,

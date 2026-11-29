@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Download, ArrowLeft, Monitor, History, Calendar } from 'lucide-react';
+import { Download, ArrowLeft, Monitor, Smartphone, History, Calendar } from 'lucide-react';
 import { useAppContext } from '../App';
 import { db } from '../firebase';
 import { doc, updateDoc, increment } from 'firebase/firestore';
@@ -151,6 +151,42 @@ function GameDetail() {
                   'Chưa có thông tin cấu hình cho trò chơi này.'
                 )}
               </div>
+
+              {(game.androidGuide || game.androidSupport) && (
+                <div style={{ marginTop: '1.25rem', paddingTop: '1.1rem', borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap', marginBottom: '0.5rem' }}>
+                    <Smartphone size={18} color={game.androidSupport === 'native' ? '#52c41a' : game.androidSupport === 'emulator' ? '#faad14' : '#8c8c8c'} />
+                    <strong style={{ color: 'var(--color-text-light)', fontSize: '0.95rem' }}>Chơi trên Android:</strong>
+                    <span style={{
+                      fontSize: '0.78rem',
+                      fontWeight: 700,
+                      padding: '0.15rem 0.55rem',
+                      borderRadius: '999px',
+                      backgroundColor: game.androidSupport === 'native'
+                        ? 'rgba(82, 196, 26, 0.15)'
+                        : game.androidSupport === 'emulator'
+                          ? 'rgba(250, 173, 20, 0.15)'
+                          : 'rgba(255, 255, 255, 0.08)',
+                      color: game.androidSupport === 'native'
+                        ? '#73d13d'
+                        : game.androidSupport === 'emulator'
+                          ? '#ffd666'
+                          : 'var(--color-text-muted)'
+                    }}>
+                      {game.androidSupport === 'native'
+                        ? 'Có bản Android (APK)'
+                        : game.androidSupport === 'emulator'
+                          ? 'Chơi qua giả lập'
+                          : 'Chỉ hỗ trợ PC'}
+                    </span>
+                  </div>
+                  {game.androidGuide && (
+                    <p style={{ margin: 0, color: 'var(--color-text-muted)', fontSize: '0.88rem', lineHeight: 1.65 }}>
+                      {game.androidGuide}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Lịch sử Cập nhật (Timeline) Section */}
