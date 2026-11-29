@@ -21,6 +21,11 @@ export default defineConfig({
         target: 'https://link4m.co',
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/api\/shorten-link4m/, '/api-shorten/v2')
+      },
+      '/api/steam-store': {
+        target: 'https://store.steampowered.com',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api\/steam-store/, '')
       }
     }
   },

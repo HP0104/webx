@@ -520,6 +520,188 @@ export default {
       }
     }
 
+    // Proxy endpoint for Steam Store API (passes 18+ age-gate cookies and bypasses browser CORS)
+    if (url.pathname === "/api/steam-proxy") {
+      const steamCors = getCorsHeaders(request);
+      if (request.method === "OPTIONS") {
+        return new Response(null, { headers: steamCors });
+      }
+      if (!isOriginAllowed(request, env)) {
+        return new Response(JSON.stringify({ error: "Origin không được phép." }), {
+          status: 403,
+          headers: { ...steamCors, "Content-Type": "application/json" }
+        });
+      }
+
+      try {
+        const target = (url.searchParams.get("target") || "").trim();
+        let steamUrl = "";
+        if (target === "search") {
+          const term = (url.searchParams.get("term") || "").trim();
+          if (!term) {
+            return new Response(JSON.stringify({ error: "Thiếu từ khóa Steam." }), {
+              status: 400,
+              headers: { ...steamCors, "Content-Type": "application/json" }
+            });
+          }
+          steamUrl = `https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(term)}&l=english&cc=us`;
+        } else if (target === "details") {
+          const appId = (url.searchParams.get("appids") || "").trim();
+          if (!/^\d+$/.test(appId)) {
+            return new Response(JSON.stringify({ error: "AppID không hợp lệ." }), {
+              status: 400,
+              headers: { ...steamCors, "Content-Type": "application/json" }
+            });
+          }
+          const filters = url.searchParams.get("filters") || "";
+          steamUrl = `https://store.steampowered.com/api/appdetails?appids=${appId}&l=english&cc=us${filters ? `&filters=${encodeURIComponent(filters)}` : ""}`;
+        } else {
+          return new Response(JSON.stringify({ error: "target phải là search hoặc details." }), {
+            status: 400,
+            headers: { ...steamCors, "Content-Type": "application/json" }
+          });
+        }
+
+        const upstream = await fetch(steamUrl, {
+          headers: {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+            "Accept": "application/json",
+            "Cookie": "birthtime=283993201; lastagecheckage=1-0-1979; wants_mature_content=1"
+          }
+        });
+        const bodyText = await upstream.text();
+        return new Response(bodyText, {
+          status: upstream.status,
+          headers: { ...steamCors, "Content-Type": "application/json" }
+        });
+      } catch (err) {
+        return new Response(JSON.stringify({ error: err.message }), {
+          status: 500,
+          headers: { ...steamCors, "Content-Type": "application/json" }
+        });
+      }
+    }
+
+    // Metadata extractor for itch.io pages (strictly locked to *.itch.io)
+    if (url.pathname === "/api/itch-meta") {
+      const itchCors = getCorsHeaders(request);
+      if (request.method === "OPTIONS") {
+        return new Response(null, { headers: itchCors });
+      }
+      if (!isOriginAllowed(request, env)) {
+        return new Response(JSON.stringify({ error: "Origin không được phép." }), {
+          status: 403,
+          headers: { ...itchCors, "Content-Type": "application/json" }
+        });
+      }
+
+      const decodeHtmlEntities = (str = "") => String(str)
+        .replace(/&amp;/gi, "&")
+        .replace(/&quot;/gi, "\"")
+        .replace(/&#39;|&apos;/gi, "'")
+        .replace(/&lt;/gi, "<")
+        .replace(/&gt;/gi, ">")
+        .replace(/&nbsp;/gi, " ")
+        .trim();
+
+      const extractMeta = (html, prop) => {
+        const regex = new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]+content=["']([^"']+)["']`, "i");
+        const revRegex = new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${prop}["']`, "i");
+        return decodeHtmlEntities((html.match(regex) || html.match(revRegex) || [])[1] || "");
+      };
+
+      const fetchItchPage = async (pageUrl) => {
+        const parsed = new URL(pageUrl);
+        if (parsed.protocol !== "https:" || !/^[a-z0-9-]+\.itch\.io$/i.test(parsed.hostname)) {
+          throw new Error("URL itch.io không hợp lệ.");
+        }
+        const resp = await fetch(parsed.toString(), {
+          headers: {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml"
+          }
+        });
+        if (!resp.ok) {
+          throw new Error(`Không đọc được trang itch.io (${resp.status})`);
+        }
+        const html = await resp.text();
+        const ogTitle = extractMeta(html, "og:title") || decodeHtmlEntities((html.match(/<title>([^<]+)<\/title>/i) || [])[1] || "");
+        const title = ogTitle.replace(/\s+by\s+[^|]+$/i, "").trim();
+        const authorMatch = ogTitle.match(/\s+by\s+([^|]+)$/i) || html.match(/class="user_link"[^>]*>([^<]+)</i);
+        const developer = decodeHtmlEntities(authorMatch?.[1] || parsed.hostname.split(".")[0]);
+        const image = extractMeta(html, "og:image");
+        const description = extractMeta(html, "og:description") || extractMeta(html, "description");
+        const screenshotUrls = [...new Set(
+          [...html.matchAll(/https:\/\/img\.itch\.zone\/aW1hZ2Uv[^"'\s<>)]+/gi)].map(m => m[0])
+        )].filter(u => u !== image).slice(0, 6);
+        const isAndroid = /android|\.apk|google play/i.test(html);
+        const isPc = /windows|linux|macos|\.exe|\.zip|\.rar/i.test(html);
+
+        return {
+          title,
+          developer,
+          image,
+          description,
+          screenshots: screenshotUrls,
+          isAndroid,
+          isPc,
+          source: parsed.toString()
+        };
+      };
+
+      try {
+        const directUrl = (url.searchParams.get("url") || "").trim();
+        const queryTerm = (url.searchParams.get("q") || "").trim();
+
+        if (directUrl) {
+          const data = await fetchItchPage(directUrl);
+          return new Response(JSON.stringify({ success: true, data }), {
+            status: 200,
+            headers: { ...itchCors, "Content-Type": "application/json" }
+          });
+        }
+
+        if (queryTerm) {
+          const searchResp = await fetch(`https://itch.io/search?q=${encodeURIComponent(queryTerm)}`, {
+            headers: {
+              "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+              "Accept": "text/html"
+            }
+          });
+          if (!searchResp.ok) {
+            return new Response(JSON.stringify({ success: false, error: `itch.io search HTTP ${searchResp.status}` }), {
+              status: 502,
+              headers: { ...itchCors, "Content-Type": "application/json" }
+            });
+          }
+          const searchHtml = await searchResp.text();
+          const linkMatches = [...searchHtml.matchAll(/href="(https:\/\/[a-z0-9-]+\.itch\.io\/[a-z0-9-]+)"/gi)].map(m => m[1]);
+          const firstUrl = linkMatches.find(u => !u.includes("/devlog/"));
+          if (!firstUrl) {
+            return new Response(JSON.stringify({ success: false, data: null }), {
+              status: 200,
+              headers: { ...itchCors, "Content-Type": "application/json" }
+            });
+          }
+          const data = await fetchItchPage(firstUrl);
+          return new Response(JSON.stringify({ success: true, data }), {
+            status: 200,
+            headers: { ...itchCors, "Content-Type": "application/json" }
+          });
+        }
+
+        return new Response(JSON.stringify({ error: "Thiếu tham số url hoặc q." }), {
+          status: 400,
+          headers: { ...itchCors, "Content-Type": "application/json" }
+        });
+      } catch (err) {
+        return new Response(JSON.stringify({ success: false, error: err.message }), {
+          status: 500,
+          headers: { ...itchCors, "Content-Type": "application/json" }
+        });
+      }
+    }
+
     if (url.pathname === "/resolve-login" && request.method === "POST") {
       try {
         const body = await request.json().catch(() => ({}));

@@ -17,6 +17,7 @@ function GameForm({
 }) {
   const [isSearching, setIsSearching] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [aiSearchStatus, setAiSearchStatus] = useState(null);
   const [currentUpdateVersion, setCurrentUpdateVersion] = useState('');
   const [currentUpdateLog, setCurrentUpdateLog] = useState('');
   const [manualScreenshotUrl, setManualScreenshotUrl] = useState('');
@@ -64,24 +65,21 @@ function GameForm({
     if (!geminiApiKey.trim()) return alert('Vui lòng nhập Gemini API Key để tìm kiếm!');
     
     setIsSearching(true);
+    setAiSearchStatus({ type: 'info', text: 'Đang tra cứu dữ liệu từ Steam, itch.io và Gemini Google Search...' });
     try {
       const webData = await searchSteamThenTranslateGameInfo(geminiApiKey.trim(), gameName);
-
-      if (!webData.description && !webData.image && webData.tags.length <= 1) {
-        throw new Error('Steam chưa trả đủ dữ liệu rõ ràng. Bạn thử dán link Steam hoặc appId của game.');
-      }
 
       setNewGame(prev => ({
         ...prev,
         title: webData.title || gameName,
         price: webData.price || 0,
-        image: webData.image || '',
+        image: webData.image || prev.image || '',
         tags: Array.isArray(webData.tags) ? webData.tags.join(', ') : '',
         description: webData.description || '',
         developer: webData.developer || '',
         releaseDate: webData.releaseDate || '',
         systemRequirements: webData.systemRequirements || '',
-        screenshots: Array.isArray(webData.screenshots) ? webData.screenshots : [],
+        screenshots: Array.isArray(webData.screenshots) && webData.screenshots.length ? webData.screenshots : prev.screenshots,
         rating: webData.rating || 5.0,
         downloads: webData.downloads || Math.floor(Math.random() * 500) + 15,
         isNew: true,
@@ -89,11 +87,17 @@ function GameForm({
         isTopRated: true,
         is18Vn: webData.is18Plus,
         is18Uncensored: webData.is18Plus,
-        is18Pc: true,
-        is18Android: webData.is18Plus
+        is18Pc: webData.is18Pc !== undefined ? webData.is18Pc : true,
+        is18Android: Boolean(webData.is18Android)
       }));
-      alert('Thành công! Đã lấy dữ liệu Steam và dịch bằng Gemini.');
+
+      const imageCount = (webData.image ? 1 : 0) + (Array.isArray(webData.screenshots) ? webData.screenshots.length : 0);
+      setAiSearchStatus({
+        type: webData.aiWarning ? 'warn' : 'success',
+        text: `Nguồn: ${webData.sourceLabel || 'Gemini AI'} • Ảnh tìm được: ${imageCount}${webData.aiWarning ? ` • Lưu ý: ${webData.aiWarning}` : ''}`
+      });
     } catch (error) {
+      setAiSearchStatus({ type: 'error', text: `Lỗi Gemini: ${error.message}` });
       alert('Lỗi Gemini: ' + error.message);
     } finally {
       setIsSearching(false);
@@ -369,7 +373,7 @@ function GameForm({
         {editingGameId ? 'Chỉnh sửa Game' : 'Thêm Game Mới'}
       </h2>
       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem', marginBottom: '1.5rem', padding: '1rem', backgroundColor: 'rgba(255, 255, 255, 0.02)', border: '1px solid var(--color-border)', borderRadius: '8px' }}>
-        <label style={{ color: 'var(--color-text-muted)', fontSize: '0.85rem', fontWeight: 600 }}>Lấy dữ liệu Steam và dịch bằng Gemini</label>
+        <label style={{ color: 'var(--color-text-muted)', fontSize: '0.85rem', fontWeight: 600 }}>Tìm dữ liệu game (Steam / itch.io / Gemini Search) và dịch tiếng Việt</label>
         <input
           type="text"
           className="input-field"
@@ -383,7 +387,7 @@ function GameForm({
           <input 
             type="text" 
             className="input-field" 
-            placeholder="Nhập tên game trên Steam, link Steam hoặc appId..." 
+            placeholder="Nhập tên game, link Steam, appId hoặc link itch.io..." 
             value={searchQuery} 
             onChange={e => setSearchQuery(e.target.value)} 
             style={{ flex: 1 }} 
@@ -399,8 +403,20 @@ function GameForm({
           </button>
         </div>
         <span style={{ color: 'var(--color-text-muted)', fontSize: '0.75rem' }}>
-          Ưu tiên tuyệt đối nguồn Steam: ảnh, screenshot, mô tả và cấu hình lấy từ Steam; Gemini chỉ dịch/tóm tắt sang tiếng Việt.
+          Ưu tiên nguồn Steam &amp; itch.io (ảnh bìa, screenshot, cấu hình); nếu không có sẽ dùng Gemini Google Search để tra cứu và dịch sang tiếng Việt.
         </span>
+        {aiSearchStatus && (
+          <div style={{
+            fontSize: '0.8rem',
+            padding: '0.5rem 0.75rem',
+            borderRadius: '6px',
+            backgroundColor: aiSearchStatus.type === 'error' ? 'rgba(255, 77, 79, 0.1)' : aiSearchStatus.type === 'warn' ? 'rgba(250, 173, 20, 0.1)' : 'rgba(82, 196, 26, 0.1)',
+            color: aiSearchStatus.type === 'error' ? '#ff7875' : aiSearchStatus.type === 'warn' ? '#ffd666' : '#73d13d',
+            border: `1px solid ${aiSearchStatus.type === 'error' ? 'rgba(255, 77, 79, 0.35)' : aiSearchStatus.type === 'warn' ? 'rgba(250, 173, 20, 0.35)' : 'rgba(82, 196, 26, 0.35)'}`
+          }}>
+            {aiSearchStatus.text}
+          </div>
+        )}
       </div>
 
       <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>

@@ -1,16 +1,26 @@
-import { searchGames } from '../services/gameInfo';
+import { searchGames, getActiveRawgKey } from '../services/gameInfo';
+
+const WORKER_BASE_URL = 'https://web18p-deloy.takarvn.workers.dev';
 
 const ADULT_KEYWORDS = [
-  '18+', 'adult', 'nsfw', 'hentai', 'eroge', 'sex', 'slut', 'porn', 'uncensored', 'nude'
+  '18+', 'adult', 'nsfw', 'hentai', 'eroge', 'sex', 'slut', 'porn', 'uncensored', 'nude', 'lust', 'naked'
 ];
 
 const PREFERRED_GEMINI_MODELS = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
   'gemini-2.0-flash',
-  'gemini-2.0-flash-lite',
-  'gemini-1.5-flash'
+  'gemini-2.0-flash-lite'
 ];
+
+const GEMINI_SAFETY_SETTINGS = [
+  { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_NONE' },
+  { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_ONLY_HIGH' },
+  { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_ONLY_HIGH' },
+  { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_ONLY_HIGH' }
+];
+
+const modelListCache = new Map();
 
 const cleanText = (text = '') => String(text)
   .replace(/&nbsp;/gi, ' ')
@@ -87,28 +97,34 @@ const translateSystemRequirements = (text = '') => cleanText(text)
 
 const normalizeSearchText = (text = '') => cleanText(text)
   .toLowerCase()
+  .replace(/&/g, ' and ')
   .normalize('NFD')
   .replace(/[\u0300-\u036f]/g, '')
   .replace(/[^a-z0-9]+/g, ' ')
   .trim();
 
+const STOP_WORDS = new Set(['the', 'game', 'vn', 'and', 'a', 'an', 'of', 'edition', 'remastered']);
+
 const getGameNameTokens = (gameName) => normalizeSearchText(gameName)
   .split(' ')
-  .filter(token => token.length > 1 && !['the', 'game', 'vn'].includes(token));
+  .filter(token => token.length > 1 && !STOP_WORDS.has(token));
 
-const hasGameNameMatch = (gameName, text) => {
+const scoreGameNameMatch = (gameName, candidateText) => {
   const normalizedName = normalizeSearchText(gameName);
-  const haystack = normalizeSearchText(text);
+  const haystack = normalizeSearchText(candidateText);
+  if (!normalizedName || !haystack) return 0;
+  if (haystack === normalizedName) return 1.0;
+  if (haystack.includes(normalizedName)) return 0.92;
+
   const tokens = getGameNameTokens(gameName);
+  if (tokens.length === 0) return haystack.includes(normalizedName) ? 0.8 : 0;
+  if (tokens.length === 1) return haystack.includes(tokens[0]) ? 0.85 : 0;
 
-  if (!normalizedName || !haystack) return false;
-  if (haystack.includes(normalizedName)) return true;
-  if (tokens.length <= 1) return tokens.length === 1 && haystack.includes(tokens[0]);
-
-  return tokens.every(token => haystack.includes(token));
+  const matched = tokens.filter(token => haystack.includes(token)).length;
+  return matched / tokens.length;
 };
 
-const shouldUseCorsProxy = (url = '') => /store\.steampowered\.com\/api\//i.test(url);
+const hasGameNameMatch = (gameName, text) => scoreGameNameMatch(gameName, text) >= 0.65;
 
 const CORS_PROXIES = [
   (url) => `https://corsproxy.io/?${encodeURIComponent(url)}`,
@@ -117,39 +133,35 @@ const CORS_PROXIES = [
   (url) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}`
 ];
 
-const getJson = async (url) => {
-  let directError;
+const isLocalhost = () =>
+  typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location.hostname);
 
-  try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
-    if (response.ok) return response.json();
-    directError = new Error(`Không đọc được nguồn (${response.status})`);
-  } catch (error) {
-    directError = error;
+const fetchSteamJson = async ({ workerPath, directUrl, localProxyUrl }) => {
+  const candidates = [];
+  if (isLocalhost() && localProxyUrl) {
+    candidates.push(localProxyUrl);
   }
-
-  if (shouldUseCorsProxy(url)) {
+  if (workerPath) {
+    candidates.push(`${WORKER_BASE_URL}${workerPath}`);
+  }
+  if (directUrl) {
+    candidates.push(directUrl);
     for (const proxyFn of CORS_PROXIES) {
-      try {
-        const response = await fetch(proxyFn(url), { signal: AbortSignal.timeout(10000) });
-        if (response.ok) return response.json();
-      } catch {
-        continue;
-      }
+      candidates.push(proxyFn(directUrl));
     }
-    throw new Error('Không đọc được nguồn Steam qua các proxy. Vui lòng thử lại sau.', { cause: directError });
   }
 
-  throw directError || new Error('Không đọc được nguồn.');
-};
-
-const getOptionalJson = async (url) => {
-  try {
-    return await getJson(url);
-  } catch (error) {
-    console.warn('Optional game source warning:', error.message);
-    return null;
+  for (const url of candidates) {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      if (!response.ok) continue;
+      const json = await response.json();
+      if (json && !json.error) return json;
+    } catch {
+      continue;
+    }
   }
+  return null;
 };
 
 const getSteamPriceValue = (priceData) => {
@@ -167,14 +179,27 @@ const getSteamAppIdFromUrl = (url = '') => {
   return match?.[1] || '';
 };
 
+const getItchUrlFromInput = (input = '') => {
+  const match = String(input).match(/https?:\/\/[a-z0-9-]+\.itch\.io\/[a-z0-9_-]+/i);
+  return match ? match[0] : '';
+};
+
 const getSteamAppDetails = async (appId) => {
-  const urls = [
-    `https://store.steampowered.com/api/appdetails?appids=${appId}&l=english&cc=us`,
-    `https://store.steampowered.com/api/appdetails?appids=${appId}&l=english&cc=us&filters=basic,genres,categories,release_date,developers,price_overview,pc_requirements,screenshots`
+  const attempts = [
+    {
+      workerPath: `/api/steam-proxy?target=details&appids=${appId}`,
+      localProxyUrl: `/api/steam-store/api/appdetails?appids=${appId}&l=english&cc=us`,
+      directUrl: `https://store.steampowered.com/api/appdetails?appids=${appId}&l=english&cc=us`
+    },
+    {
+      workerPath: `/api/steam-proxy?target=details&appids=${appId}&filters=${encodeURIComponent('basic,genres,categories,release_date,developers,price_overview,pc_requirements,screenshots')}`,
+      localProxyUrl: `/api/steam-store/api/appdetails?appids=${appId}&l=english&cc=us&filters=basic,genres,categories,release_date,developers,price_overview,pc_requirements,screenshots`,
+      directUrl: `https://store.steampowered.com/api/appdetails?appids=${appId}&l=english&cc=us&filters=basic,genres,categories,release_date,developers,price_overview,pc_requirements,screenshots`
+    }
   ];
 
-  for (const url of urls) {
-    const data = await getOptionalJson(url);
+  for (const cfg of attempts) {
+    const data = await fetchSteamJson(cfg);
     const app = data?.[appId];
     if (app?.success !== false && app?.data) return app.data;
   }
@@ -185,6 +210,7 @@ const getSteamAppDetails = async (appId) => {
 const getSteamAssetUrls = (appId) => {
   if (!appId) return [];
   return [
+    `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}/header.jpg`,
     `https://cdn.akamai.steamstatic.com/steam/apps/${appId}/header.jpg`,
     `https://cdn.akamai.steamstatic.com/steam/apps/${appId}/capsule_616x353.jpg`,
     `https://cdn.akamai.steamstatic.com/steam/apps/${appId}/library_600x900_2x.jpg`
@@ -221,6 +247,11 @@ const getGeminiErrorMessage = (data, fallback = 'Gemini API trả về lỗi.') 
   }
 };
 
+const isFatalKeyError = (status, message = '') => {
+  const lower = String(message).toLowerCase();
+  return status === 401 || status === 403 || lower.includes('api key not valid') || lower.includes('api_key_invalid');
+};
+
 const getGeminiText = (data) => {
   if (data?.error) {
     throw new Error(getGeminiErrorMessage(data));
@@ -251,13 +282,29 @@ const getGeminiText = (data) => {
   return text;
 };
 
+const extractGroundingSources = (data) => {
+  const chunks = data?.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+  return chunks
+    .map(c => c?.web?.uri)
+    .filter(u => typeof u === 'string' && /^https?:\/\//i.test(u));
+};
+
 const getAvailableGeminiModels = async (apiKey) => {
+  const cacheKey = String(apiKey || '').slice(0, 16);
+  if (modelListCache.has(cacheKey)) {
+    return modelListCache.get(cacheKey);
+  }
+
   try {
     const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`);
     const data = await response.json().catch(() => ({}));
 
     if (!response.ok || data?.error) {
-      throw new Error(getGeminiErrorMessage(data, `Không đọc được danh sách model Gemini (${response.status}).`));
+      const errMsg = getGeminiErrorMessage(data, `Không đọc được danh sách model Gemini (${response.status}).`);
+      if (isFatalKeyError(response.status, errMsg)) {
+        throw new Error(errMsg);
+      }
+      throw new Error(errMsg);
     }
 
     const availableModels = (data.models || [])
@@ -268,14 +315,104 @@ const getAvailableGeminiModels = async (apiKey) => {
     const preferred = PREFERRED_GEMINI_MODELS.filter(model => availableModels.includes(model));
     const fallback = availableModels.filter(model =>
       model.includes('gemini') &&
+      !model.includes('1.5') &&
+      !model.includes('image') &&
+      !model.includes('tts') &&
       !preferred.includes(model)
     );
 
-    return [...preferred, ...fallback];
+    const resolved = [...preferred, ...fallback].slice(0, 4);
+    const list = resolved.length ? resolved : PREFERRED_GEMINI_MODELS;
+    modelListCache.set(cacheKey, list);
+    return list;
   } catch (error) {
+    if (isFatalKeyError(0, error.message)) {
+      throw error;
+    }
     console.warn('Gemini model list warning:', error.message);
     return PREFERRED_GEMINI_MODELS;
   }
+};
+
+const callGeminiWithFallback = async ({ apiKey, prompt, temperature = 0.2, useSearch = false }) => {
+  const models = await getAvailableGeminiModels(apiKey);
+  if (!models.length) {
+    throw new Error('API key này không có model Gemini nào hỗ trợ generateContent.');
+  }
+
+  let lastError = null;
+
+  for (const model of models) {
+    const buildBody = ({ withSearch, withSafety }) => {
+      const payload = {
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: withSearch
+          ? { temperature }
+          : { temperature, response_mime_type: 'application/json' }
+      };
+      if (withSearch) {
+        payload.tools = [{ google_search: {} }];
+      }
+      if (withSafety) {
+        payload.safetySettings = GEMINI_SAFETY_SETTINGS;
+      }
+      return payload;
+    };
+
+    const attempts = useSearch
+      ? [
+          { withSearch: true, withSafety: true },
+          { withSearch: true, withSafety: false },
+          { withSearch: false, withSafety: true }
+        ]
+      : [
+          { withSearch: false, withSafety: true },
+          { withSearch: false, withSafety: false }
+        ];
+
+    for (const opts of attempts) {
+      try {
+        const response = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(buildBody(opts))
+          }
+        );
+        const data = await response.json().catch(() => ({}));
+
+        if (!response.ok || data?.error) {
+          const msg = getGeminiErrorMessage(data, `Gemini trả về lỗi ${response.status}.`);
+          if (isFatalKeyError(response.status, msg)) {
+            throw new Error(`Gemini API Key không hợp lệ: ${msg}`);
+          }
+          const isUnsupportedToolOrSafety = response.status === 400 && /tool|search|safety|grounding/i.test(msg);
+          if (isUnsupportedToolOrSafety) {
+            lastError = new Error(msg);
+            continue;
+          }
+          throw new Error(msg);
+        }
+
+        const text = getGeminiText(data);
+        const parsed = extractJsonObject(text);
+        return {
+          parsed,
+          groundingUrls: extractGroundingSources(data),
+          usedSearch: opts.withSearch
+        };
+      } catch (error) {
+        if (isFatalKeyError(0, error.message)) {
+          throw error;
+        }
+        lastError = error;
+        break;
+      }
+    }
+  }
+
+  throw lastError || new Error('Không thể gọi Gemini API.');
 };
 
 const isLikelyDirectImageUrl = (url = '') => {
@@ -286,7 +423,7 @@ const isLikelyDirectImageUrl = (url = '') => {
   return true;
 };
 
-const canLoadImage = (url, timeoutMs = 2500) => new Promise(resolve => {
+const canLoadImage = (url, timeoutMs = 3000) => new Promise(resolve => {
   if (!isLikelyDirectImageUrl(url)) {
     resolve(false);
     return;
@@ -315,6 +452,7 @@ const canLoadImage = (url, timeoutMs = 2500) => new Promise(resolve => {
     finish(false);
   };
 
+  image.referrerPolicy = 'no-referrer';
   image.src = url;
 });
 
@@ -338,7 +476,7 @@ const getDefaultSystemRequirements = (tags = []) => {
   return 'Hệ điều hành: Windows 10 trở lên; Bộ xử lý: Intel hoặc AMD; Bộ nhớ: 4 GB RAM; Card đồ họa: tương thích DirectX; Lưu trữ: cần dung lượng trống theo bản game.';
 };
 
-const buildVietnameseGameSummary = ({ gameName, tags = [], text = '', developer = '', releaseDate = '', price = 0 }) => {
+const buildVietnameseGameSummary = ({ gameName, tags = [], text = '', developer = '', releaseDate = '' }) => {
   const normalizedText = normalizeSearchText(text);
   const tagText = tags.length ? tags.slice(0, 4).join(', ') : 'PC';
   const intro = `${gameName} là trò chơi ${tagText}.`;
@@ -354,22 +492,29 @@ const buildVietnameseGameSummary = ({ gameName, tags = [], text = '', developer 
 
   const detailSentence = traits.length
     ? `Game ${traits.slice(0, 4).join(', ')}.`
-    : 'Game có lối chơi và nội dung được tổng hợp từ các nguồn công khai.';
+    : 'Game có lối chơi và nội dung được tổng hợp từ nguồn công khai.';
 
   const metaParts = [
     developer ? `Nhà phát triển: ${developer}.` : '',
-    releaseDate ? `Ngày phát hành: ${releaseDate}.` : '',
-    price > 0 ? `Giá tham khảo: ${price.toLocaleString('vi-VN')} VND.` : ''
+    releaseDate ? `Ngày phát hành: ${releaseDate}.` : ''
   ].filter(Boolean);
 
   return [intro, detailSentence, ...metaParts].join(' ').trim();
 };
 
 const getSteamInfo = async (gameName) => {
-  const searchData = await getOptionalJson(
-    `https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(gameName)}&l=english&cc=us`
-  );
-  const app = (searchData?.items || []).find(item => hasGameNameMatch(gameName, item.name || ''));
+  const searchData = await fetchSteamJson({
+    workerPath: `/api/steam-proxy?target=search&term=${encodeURIComponent(gameName)}`,
+    localProxyUrl: `/api/steam-store/api/storesearch/?term=${encodeURIComponent(gameName)}&l=english&cc=us`,
+    directUrl: `https://store.steampowered.com/api/storesearch/?term=${encodeURIComponent(gameName)}&l=english&cc=us`
+  });
+
+  const scored = (searchData?.items || [])
+    .map(item => ({ item, score: scoreGameNameMatch(gameName, item.name || '') }))
+    .filter(entry => entry.score >= 0.65)
+    .sort((a, b) => b.score - a.score);
+
+  const app = scored[0]?.item;
   if (!app?.id) return null;
   const steamAssets = getSteamAssetUrls(app.id);
 
@@ -381,6 +526,10 @@ const getSteamInfo = async (gameName) => {
     developer: '',
     releaseDate: '',
     price: getSteamPriceValue(app.price),
+    platforms: {
+      pc: Boolean(app.platforms?.windows ?? true),
+      android: false
+    },
     tags: [
       app.platforms?.windows ? 'PC' : '',
       app.platforms?.mac ? 'Mac' : '',
@@ -393,7 +542,6 @@ const getSteamInfo = async (gameName) => {
 
   const details = await getSteamAppDetails(app.id);
   if (!details) return searchFallback;
-  if (!hasGameNameMatch(gameName, `${details?.name || ''} ${app.name || ''}`)) return searchFallback;
 
   const minimumRequirements = details?.pc_requirements?.minimum || '';
   const recommendedRequirements = details?.pc_requirements?.recommended || '';
@@ -410,6 +558,10 @@ const getSteamInfo = async (gameName) => {
     developer: Array.isArray(details?.developers) ? details.developers.join(', ') : '',
     releaseDate: normalizeReleaseDate(details?.release_date?.date || ''),
     price: getSteamPriceValue(details?.price_overview || app.price),
+    platforms: {
+      pc: Boolean(details?.platforms?.windows ?? true),
+      android: false
+    },
     tags: [
       ...(details?.genres || []).map(item => item.description),
       ...(details?.categories || []).map(item => item.description)
@@ -446,6 +598,10 @@ const getSteamInfoByAppId = async (appId, gameName) => {
     developer: Array.isArray(details?.developers) ? details.developers.join(', ') : '',
     releaseDate: normalizeReleaseDate(details?.release_date?.date || ''),
     price: getSteamPriceValue(details?.price_overview),
+    platforms: {
+      pc: Boolean(details?.platforms?.windows ?? true),
+      android: false
+    },
     tags: [
       ...(details?.genres || []).map(item => item.description),
       ...(details?.categories || []).map(item => item.description)
@@ -459,9 +615,44 @@ const getSteamInfoByAppId = async (appId, gameName) => {
   };
 };
 
+const getItchInfo = async ({ url = '', query = '' }) => {
+  try {
+    const param = url ? `url=${encodeURIComponent(url)}` : `q=${encodeURIComponent(query)}`;
+    const res = await fetch(`${WORKER_BASE_URL}/api/itch-meta?${param}`, {
+      signal: AbortSignal.timeout(9000)
+    });
+    if (!res.ok) return null;
+    const json = await res.json().catch(() => null);
+    if (!json?.success || !json?.data) return null;
+    const d = json.data;
+    if (!url && query && !hasGameNameMatch(query, d.title || '')) return null;
+
+    return {
+      appId: `itch-${Date.now()}`,
+      title: d.title || query,
+      image: d.image || '',
+      description: cleanText(d.description || ''),
+      developer: d.developer || '',
+      releaseDate: '',
+      price: 0,
+      platforms: {
+        pc: d.isPc !== false,
+        android: Boolean(d.isAndroid)
+      },
+      tags: ['PC', ...(d.isAndroid ? ['Android'] : [])],
+      systemRequirements: '',
+      screenshots: Array.isArray(d.screenshots) ? d.screenshots : [],
+      source: d.source || url
+    };
+  } catch {
+    return null;
+  }
+};
+
 const hasAdultSignal = (gameName, info) => {
   const text = [
     gameName,
+    info.title,
     info.description,
     info.developer,
     ...(info.tags || [])
@@ -470,154 +661,134 @@ const hasAdultSignal = (gameName, info) => {
   return ADULT_KEYWORDS.some(keyword => text.includes(keyword));
 };
 
-const translateSteamGameInfoWithGemini = async (apiKey, steamInfo) => {
-  const models = await getAvailableGeminiModels(apiKey);
-  if (!models.length) {
-    throw new Error('API key này không có model Gemini nào hỗ trợ generateContent.');
-  }
-
-  const prompt = `Bạn chỉ được dùng dữ liệu Steam bên dưới để dịch/tóm tắt. Không tự tìm web, không thêm chi tiết không có trong dữ liệu Steam.
+const translateGameInfoWithGemini = async (apiKey, info, sourceLabel) => {
+  const prompt = `Bạn chỉ được dùng dữ liệu game từ ${sourceLabel} bên dưới để dịch/tóm tắt. Không bịa thêm chi tiết không có trong dữ liệu.
 Trả lời hoàn toàn bằng tiếng Việt, trừ tên riêng.
 Mục tiêu:
-- description: mô tả tiếng Việt tự nhiên 3-5 câu, đúng theo mô tả Steam.
-- systemRequirements: dịch cấu hình hệ thống sang tiếng Việt, giữ thông số kỹ thuật.
-- tags: giữ thể loại/nền tảng ngắn gọn, có thể giữ tên thể loại tiếng Anh quen thuộc như Visual Novel, RPG.
+- description: mô tả tiếng Việt tự nhiên 3-5 câu, đúng theo dữ liệu nguồn.
+- systemRequirements: dịch cấu hình hệ thống sang tiếng Việt, giữ thông số kỹ thuật (nếu nguồn không có, viết ngắn gọn cấu hình PC tối thiểu phù hợp thể loại).
+- tags: giữ thể loại/nền tảng ngắn gọn, có thể giữ tên tiếng Anh quen thuộc như Visual Novel, RPG, 18+.
+- platforms: mảng gồm "PC" và/hoặc "Android" dựa theo dữ liệu nguồn.
 Chỉ trả về JSON object hợp lệ:
 {
   "description": "string",
   "systemRequirements": "string",
-  "tags": ["PC"]
+  "tags": ["PC"],
+  "platforms": ["PC"]
 }
 
-Dữ liệu Steam:
+Dữ liệu nguồn (${sourceLabel}):
 ${JSON.stringify({
-    title: steamInfo.title,
-    developer: steamInfo.developer,
-    releaseDate: steamInfo.releaseDate,
-    price: steamInfo.price,
-    tags: steamInfo.tags,
-    description: steamInfo.description,
-    systemRequirements: steamInfo.systemRequirements
+    title: info.title,
+    developer: info.developer,
+    releaseDate: info.releaseDate,
+    tags: info.tags,
+    description: info.description,
+    systemRequirements: info.systemRequirements
   }, null, 2)}`;
 
-  let lastError = null;
-
-  for (const model of models) {
-    try {
-      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: {
-            temperature: 0.15,
-            response_mime_type: 'application/json'
-          }
-        })
-      });
-      const data = await response.json().catch(() => ({}));
-
-      if (!response.ok || data?.error) {
-        throw new Error(getGeminiErrorMessage(data, `Gemini trả về lỗi ${response.status}.`));
-      }
-
-      return extractJsonObject(getGeminiText(data));
-    } catch (error) {
-      lastError = error;
-    }
-  }
-
-  throw lastError || new Error('Không thể dịch dữ liệu Steam bằng Gemini.');
+  const { parsed } = await callGeminiWithFallback({
+    apiKey,
+    prompt,
+    temperature: 0.15,
+    useSearch: false
+  });
+  return parsed;
 };
 
 const generateCommunityGameInfoWithGemini = async (apiKey, gameName, existingInfo) => {
-  const models = await getAvailableGeminiModels(apiKey);
-  if (!models.length) {
-    throw new Error('API key này không có model Gemini nào hỗ trợ generateContent.');
-  }
+  const prompt = `Bạn là chuyên gia cơ sở dữ liệu game PC/Android, đặc biệt là game indie và game trên itch.io, F95Zone, Patreon, Steam.
+Hãy dùng công cụ tìm kiếm Google để tra cứu thông tin CÓ THẬT về tựa game "${gameName}".
+Nếu là game 18+ (Adult game, Visual Novel, Ren'Py, RPG Maker...), hãy tìm từ itch.io, F95Zone, Patreon hoặc Steam.
+KHÔNG ĐƯỢC bịa link ảnh: chỉ điền URL ảnh trực tiếp (.jpg/.png/.webp) mà bạn thực sự tìm thấy trong kết quả tìm kiếm (ví dụ img.itch.zone, steamstatic.com, attachments.f95zone.to); nếu không chắc chắn, để rỗng "".
 
-  const prompt = `Bạn là một chuyên gia về cơ sở dữ liệu game, đặc biệt là game indie, game trên itch.io, F95Zone, Patreon và các cộng đồng game lớn khác.
-Hãy tìm kiếm trong tri thức của bạn hoặc thực hiện tìm kiếm thông tin về game có tên "${gameName}".
-If đây là game 18+ (Adult game, Visual Novel, RPG Maker,...), hãy tìm thông tin tương ứng trên F95Zone, itch.io, Patreon hoặc các trang lớn.
-
-Hãy dịch tất cả thông tin mô tả và yêu cầu hệ thống sang tiếng Việt và trả về định dạng JSON hợp lệ có cấu trúc chính xác như sau:
+Hãy trả về DUY NHẤT một JSON object hợp lệ (không thêm chữ giải thích ngoài JSON):
 {
   "title": "Tên chuẩn của game",
-  "developer": "Tên nhà phát triển game",
-  "releaseDate": "Ngày phát hành của game (Định dạng YYYY-MM-DD)",
-  "price": 0, // Giá game bằng USD (nếu là game miễn phí/Patreon/F95 thì để 0)
-  "description": "Mô tả chi tiết bằng tiếng Việt (3-5 câu), tóm tắt cốt truyện và lối chơi hấp dẫn.",
-  "systemRequirements": "Cấu hình PC tối thiểu và đề nghị bằng tiếng Việt (đầy đủ CPU, GPU, RAM, ổ cứng trống)",
-  "tags": ["PC", "18+", "Visual Novel", "RPG"], // Mảng các thể loại/nhãn tiếng Việt hoặc tiếng Anh phổ biến
-  "image": "Đề xuất link ảnh bìa/header của game này (link ảnh online thực tế từ F95Zone/itch.io/RAWG/Patreon nếu biết, nếu không hãy để trống)",
-  "screenshots": [] // Mảng các link ảnh chụp màn hình thực tế (nếu biết, nếu không hãy để mảng rỗng)
+  "developer": "Tên nhà phát triển / studio",
+  "releaseDate": "YYYY-MM-DD hoặc rỗng nếu không rõ",
+  "description": "Mô tả tiếng Việt tự nhiên 3-5 câu về cốt truyện và lối chơi.",
+  "systemRequirements": "Cấu hình PC tối thiểu bằng tiếng Việt",
+  "tags": ["PC", "18+", "Visual Novel"],
+  "platforms": ["PC"],
+  "image": "URL ảnh bìa thực tế tìm được hoặc rỗng",
+  "screenshots": [],
+  "source": "URL trang gốc tìm được hoặc rỗng"
 }
 
-Thông tin bổ sung có sẵn (nếu có):
+Thông tin nền đã có (nếu có):
 ${JSON.stringify({
     title: existingInfo.title,
+    developer: existingInfo.developer,
     releaseDate: existingInfo.releaseDate,
+    description: existingInfo.description,
     image: existingInfo.image,
     screenshots: existingInfo.screenshots,
     tags: existingInfo.tags
-  }, null, 2)}
-`;
+  }, null, 2)}`;
 
-  let lastError = null;
-  for (const model of models) {
-    try {
-      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: {
-            temperature: 0.3,
-            response_mime_type: 'application/json'
-          }
-        })
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || data?.error) {
-        throw new Error(getGeminiErrorMessage(data, `Gemini trả về lỗi ${response.status}.`));
-      }
-      return extractJsonObject(getGeminiText(data));
-    } catch (error) {
-      console.warn(`Fallback generation failed with model ${model}:`, error.message);
-      lastError = error;
-    }
-  }
-  throw lastError || new Error('Không thể sinh thông tin game từ nguồn cộng đồng bằng Gemini.');
+  const { parsed, groundingUrls, usedSearch } = await callGeminiWithFallback({
+    apiKey,
+    prompt,
+    temperature: 0.25,
+    useSearch: true
+  });
+
+  return {
+    ...parsed,
+    _usedSearch: usedSearch,
+    _groundingUrls: groundingUrls
+  };
 };
 
 export const searchSteamThenTranslateGameInfo = async (apiKey, input) => {
-  let steamInfo = null;
-  let isFromSteam = true;
-
   const query = cleanText(input);
+  const itchUrl = getItchUrlFromInput(query);
   const appId = getSteamAppIdFromUrl(query) || (/^\d+$/.test(query) ? query : '');
 
-  // 1. Thử tìm trên Steam trước
-  try {
-    steamInfo = appId
-      ? await getSteamInfoByAppId(appId, '')
-      : await getSteamInfo(query);
-  } catch (err) {
-    console.warn('Steam search failed, will try community fallbacks:', err.message);
+  let baseInfo = null;
+  let sourceLabel = '';
+  let isFromSteam = false;
+
+  // 1. Nếu là link itch.io -> lấy thẳng metadata itch.io qua Worker
+  if (itchUrl) {
+    baseInfo = await getItchInfo({ url: itchUrl });
+    if (baseInfo) sourceLabel = 'itch.io';
   }
 
-  // 2. Nếu không có trên Steam, thử tìm trên RAWG Database
-  if (!steamInfo) {
-    isFromSteam = false;
-    console.log('Trying RAWG database fallback for:', query);
+  // 2. Nếu chưa có -> tìm trên Steam (hỗ trợ cả Worker cookie 18+ và CORS proxies)
+  if (!baseInfo && !itchUrl) {
+    try {
+      baseInfo = appId
+        ? await getSteamInfoByAppId(appId, '')
+        : await getSteamInfo(query);
+      if (baseInfo) {
+        isFromSteam = true;
+        sourceLabel = 'Steam';
+      }
+    } catch (err) {
+      console.warn('Steam search failed:', err.message);
+    }
+  }
+
+  // 3. Nếu không có trên Steam -> thử tìm trên itch.io qua Worker
+  if (!baseInfo && !appId && !itchUrl) {
+    baseInfo = await getItchInfo({ query });
+    if (baseInfo) sourceLabel = 'itch.io';
+  }
+
+  // 4. Nếu vẫn chưa có và có RAWG key -> thử RAWG Database
+  if (!baseInfo && !appId && getActiveRawgKey()) {
     try {
       const rawgResults = await searchGames(query, 5);
-      if (rawgResults && rawgResults.length > 0) {
-        const rawgGame = rawgResults[0];
+      const bestRawg = (rawgResults || [])
+        .map(g => ({ g, score: scoreGameNameMatch(query, g.name || '') }))
+        .sort((a, b) => b.score - a.score)[0];
+      if (bestRawg && bestRawg.score >= 0.6) {
+        const rawgGame = bestRawg.g;
         const screenshots = (rawgGame.short_screenshots || []).map(s => s.image).filter(Boolean);
         const tags = (rawgGame.genres || []).map(g => g.name);
-        
-        steamInfo = {
+        baseInfo = {
           appId: `rawg-${rawgGame.id}`,
           title: rawgGame.name,
           image: rawgGame.background_image || '',
@@ -625,100 +796,129 @@ export const searchSteamThenTranslateGameInfo = async (apiKey, input) => {
           developer: '',
           releaseDate: rawgGame.released || '',
           price: 0,
+          platforms: {
+            pc: true,
+            android: (rawgGame.platforms || []).some(p => /android/i.test(p?.platform?.name || ''))
+          },
           tags: [...tags, 'PC'],
           systemRequirements: '',
-          screenshots: screenshots,
+          screenshots,
           source: `https://rawg.io/games/${rawgGame.slug}`
         };
+        sourceLabel = 'RAWG';
       }
     } catch (rawgError) {
       console.warn('RAWG database search failed:', rawgError.message);
     }
   }
 
-  // 3. Nếu vẫn không tìm thấy ở đâu, dựng khung thông tin ảo để Gemini tự điền
-  if (!steamInfo) {
-    isFromSteam = false;
-    steamInfo = {
+  // 5. Fallback sang Gemini + Google Search Grounding
+  if (!baseInfo) {
+    baseInfo = {
       appId: `community-${Date.now()}`,
-      title: input,
+      title: query,
       image: '',
       description: '',
       developer: '',
       releaseDate: '',
       price: 0,
-      tags: ['PC', '18+', 'F95Zone'],
+      platforms: { pc: true, android: false },
+      tags: ['PC'],
       systemRequirements: '',
       screenshots: [],
-      source: 'https://f95zone.to'
+      source: ''
     };
   }
 
-  const tags = [...new Set([...(steamInfo.tags || []), 'PC'])];
-  let translated = {};
+  const tags = [...new Set([...(baseInfo.tags || []), 'PC'])];
+  let aiResult = {};
+  let aiErrorMsg = '';
 
+  const hasRichBaseDescription = Boolean(baseInfo.description && baseInfo.description.length >= 40 && baseInfo.image);
   try {
-    if (isFromSteam) {
-      translated = await translateSteamGameInfoWithGemini(apiKey, {
-        ...steamInfo,
-        tags
-      });
+    if (isFromSteam || (sourceLabel && hasRichBaseDescription)) {
+      aiResult = await translateGameInfoWithGemini(apiKey, { ...baseInfo, tags }, sourceLabel || 'Web');
     } else {
-      translated = await generateCommunityGameInfoWithGemini(apiKey, input, {
-        ...steamInfo,
-        tags
-      });
+      aiResult = await generateCommunityGameInfoWithGemini(apiKey, query, { ...baseInfo, tags });
+      if (!sourceLabel) {
+        sourceLabel = aiResult._usedSearch ? 'Gemini Google Search' : 'Gemini AI';
+      }
     }
   } catch (error) {
-    console.warn('Gemini game info translation/generation failed:', error.message);
+    aiErrorMsg = error.message || '';
+    console.warn('Gemini game info error:', aiErrorMsg);
+    if (isFatalKeyError(0, aiErrorMsg)) {
+      throw error;
+    }
   }
 
-  const translatedTags = Array.isArray(translated.tags)
-    ? translated.tags.map(cleanText).filter(Boolean)
+  const translatedTags = Array.isArray(aiResult.tags)
+    ? aiResult.tags.map(cleanText).filter(Boolean)
     : tags;
   const finalTags = [...new Set([...(translatedTags.length ? translatedTags : tags), 'PC'])];
-  
-  const releaseDate = normalizeReleaseDate(translated.releaseDate || steamInfo.releaseDate);
-  
+
+  const releaseDate = normalizeReleaseDate(aiResult.releaseDate || baseInfo.releaseDate);
+  const finalTitle = cleanText(aiResult.title || baseInfo.title || query);
+  const finalDeveloper = cleanText(aiResult.developer || baseInfo.developer) || 'Đang cập nhật';
+
   const fallbackDescription = buildVietnameseGameSummary({
-    gameName: translated.title || steamInfo.title,
+    gameName: finalTitle,
     tags: finalTags,
-    text: translated.description || steamInfo.description,
-    developer: translated.developer || steamInfo.developer,
-    releaseDate,
-    price: translated.price || steamInfo.price || 0
+    text: aiResult.description || baseInfo.description,
+    developer: finalDeveloper === 'Đang cập nhật' ? '' : finalDeveloper,
+    releaseDate
   });
 
   const allImages = [
-    translated.image,
-    steamInfo.image,
-    ...(translated.screenshots || []),
-    ...(steamInfo.screenshots || [])
+    baseInfo.image,
+    aiResult.image,
+    ...(baseInfo.screenshots || []),
+    ...(Array.isArray(aiResult.screenshots) ? aiResult.screenshots : [])
   ].filter(Boolean);
 
   const verifiedImages = await getVerifiedImageUrls(allImages, 8);
 
-  const finalSource = translated.source || steamInfo.source || `https://f95zone.to/search?q=${encodeURIComponent(input)}`;
+  const aiPlatforms = Array.isArray(aiResult.platforms)
+    ? aiResult.platforms.map(p => String(p).toLowerCase())
+    : [];
+  const tagText = finalTags.join(' ').toLowerCase();
+  const is18Android = Boolean(baseInfo.platforms?.android) ||
+    aiPlatforms.some(p => p.includes('android')) ||
+    /\bandroid\b|\bapk\b/.test(`${query.toLowerCase()} ${tagText}`);
+  const is18Pc = Boolean(baseInfo.platforms?.pc ?? true) ||
+    aiPlatforms.some(p => p.includes('pc') || p.includes('windows'));
+
+  const is18Plus = hasAdultSignal(query, {
+    title: finalTitle,
+    description: aiResult.description || baseInfo.description,
+    developer: finalDeveloper,
+    tags: finalTags
+  }) || !isFromSteam;
+
+  const finalSource =
+    aiResult.source ||
+    baseInfo.source ||
+    aiResult._groundingUrls?.[0] ||
+    '';
 
   return {
-    ...steamInfo,
-    title: translated.title || steamInfo.title,
-    developer: translated.developer || steamInfo.developer || 'N/A',
-    image: verifiedImages[0] || steamInfo.image || '',
-    screenshots: verifiedImages.length > 1 ? verifiedImages.slice(1) : (steamInfo.screenshots || []),
-    description: cleanText(translated.description || fallbackDescription),
-    systemRequirements: cleanText(translated.systemRequirements || steamInfo.systemRequirements || getDefaultSystemRequirements(finalTags)),
+    ...baseInfo,
+    title: finalTitle,
+    developer: finalDeveloper,
+    image: verifiedImages[0] || baseInfo.image || '',
+    screenshots: verifiedImages.length > 1 ? verifiedImages.slice(1) : (baseInfo.screenshots || []),
+    description: cleanText(aiResult.description || fallbackDescription),
+    systemRequirements: cleanText(aiResult.systemRequirements || baseInfo.systemRequirements || getDefaultSystemRequirements(finalTags)),
     releaseDate,
     tags: finalTags,
-    price: translated.price || steamInfo.price || 0,
+    price: 0,
     rating: 5.0,
     downloads: Math.floor(Math.random() * 500) + 15,
-    is18Plus: hasAdultSignal(input, {
-      title: translated.title || steamInfo.title,
-      description: translated.description || steamInfo.description,
-      developer: translated.developer || steamInfo.developer,
-      tags: finalTags
-    }) || !isFromSteam,
+    is18Plus,
+    is18Pc,
+    is18Android,
+    sourceLabel: sourceLabel || 'Gemini AI',
+    aiWarning: aiErrorMsg || (!verifiedImages.length ? 'Chưa tìm thấy ảnh bìa tự động, bạn hãy dán hoặc tải ảnh lên thủ công.' : ''),
     sources: [finalSource].filter(Boolean)
   };
 };
