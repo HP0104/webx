@@ -10,6 +10,18 @@
   <meta name="robots" content="noindex, follow" />
   <meta name="theme-color" content="#0a0a0c" />
   <link rel="canonical" href="https://web18p.xyz/" />
+  <script>
+    (function () {
+      var path = window.location.pathname || '/';
+      var isSpaRoute = /^\/(admin|profile|auth|uploader|blog|wallet|games|ai-search|report|about|contact|privacy)(\/|$)|^\/(game|video|videos|manga|category|watch)\/.+/i.test(path);
+      if (isSpaRoute) {
+        try {
+          sessionStorage.setItem('web18p_spa_redirect', path + (window.location.search || '') + (window.location.hash || ''));
+          window.location.replace('/');
+        } catch (e) {}
+      }
+    })();
+  </script>
   <style>
     body {
       background-color: #0a0a0c;

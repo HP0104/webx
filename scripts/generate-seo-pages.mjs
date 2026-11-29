@@ -135,6 +135,17 @@ const staticRoutes = [
   '/report'
 ];
 
+// Client-only SPA routes: generate /route/index.html (with noindex) so F5/Ctrl+F5 never 404s on GitHub Pages,
+// while keeping them out of sitemap.xml.
+const spaOnlyRoutes = [
+  '/admin',
+  '/profile',
+  '/auth',
+  '/uploader',
+  '/blog',
+  '/wallet'
+];
+
 const titleByRoute = {
   '/': 'WEB18P - Kho Game Việt Hóa và Phim Chất Lượng Cao',
   '/about': 'Về Chúng Tôi | WEB18P',
@@ -399,12 +410,22 @@ async function run() {
   // 3. Write index.html for root
   await writeFile(indexPath, buildRouteHtml('/'), 'utf8');
 
-  // 4. Generate directory /index.html for every sub-route
+  // 4. Generate directory /index.html for every sub-route (SEO + SPA shell routes)
   let generatedCount = 0;
   for (const route of allRoutes.filter(r => r !== '/')) {
     const routeDir = path.join(distDir, route);
     await mkdir(routeDir, { recursive: true });
     await writeFile(path.join(routeDir, 'index.html'), buildRouteHtml(route), 'utf8');
+    generatedCount++;
+  }
+  for (const route of spaOnlyRoutes) {
+    const routeDir = path.join(distDir, route);
+    await mkdir(routeDir, { recursive: true });
+    const spaHtml = buildRouteHtml(route).replace(
+      /<meta\s+name="robots"\s+content="[^"]*"\s*\/?>/i,
+      '<meta name="robots" content="noindex, nofollow" />'
+    );
+    await writeFile(path.join(routeDir, 'index.html'), spaHtml, 'utf8');
     generatedCount++;
   }
   console.log(`[SEO Generator] Successfully generated ${generatedCount} static HTML pages.`);

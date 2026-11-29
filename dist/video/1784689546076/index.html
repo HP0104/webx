@@ -2,6 +2,17 @@
 <html lang="vi">
 
 <head>
+  <script>
+    (function () {
+      try {
+        var redirect = sessionStorage.getItem('web18p_spa_redirect');
+        if (redirect && redirect.charAt(0) === '/') {
+          sessionStorage.removeItem('web18p_spa_redirect');
+          window.history.replaceState(null, '', redirect);
+        }
+      } catch (e) {}
+    })();
+  </script>
   <meta charset="UTF-8" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
