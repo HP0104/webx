@@ -259,7 +259,7 @@ async function saveState(state) {
   await fs.writeFile(STATE_FILE, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
 }
 
-async function createGofileClient() {
+async function createGofileClient({ forceGuest = false } = {}) {
   const wtRes = await fetch('https://gofile.io/js/wt.obf.js', {
     headers: { 'User-Agent': USER_AGENT }
   });
@@ -290,7 +290,7 @@ async function createGofileClient() {
     throw new Error('wt.obf.js không khởi tạo được generateWT');
   }
 
-  let token = (process.env.GOFILE_TOKEN || '').trim();
+  let token = forceGuest ? '' : (process.env.GOFILE_TOKEN || '').trim();
   if (!token) {
     const accRes = await fetch('https://api.gofile.io/accounts', {
       method: 'POST',
@@ -305,9 +305,9 @@ async function createGofileClient() {
       throw new Error(`Tạo guest token thất bại: ${accJson?.status || accRes.status}`);
     }
     token = accJson.data.token;
-    console.log('[Gofile] Đã tạo guest session token thành công.');
+    console.log('[Gofile] Đã tạo guest session token ẩn danh để tải file.');
   } else {
-    console.log('[Gofile] Sử dụng GOFILE_TOKEN đã cấu hình.');
+    console.log('[Gofile] Sử dụng GOFILE_TOKEN chỉ để quét danh sách file trong tài khoản.');
   }
 
   return {
@@ -428,12 +428,14 @@ async function createGofileClient() {
               const nextLabel = currentName ? `${currentName}/${item.name}` : item.name;
               await walk(item.id, nextLabel);
             } else if (item.type === 'file') {
+              if (data.public === false) continue;
+              const publicFolderRef = data.code || folderId;
               accountFiles.push({
                 contentId: item.id,
-                parentFolderId: folderId,
+                parentFolderId: publicFolderRef,
                 fileName: item.name || item.id,
                 title: currentName ? `${currentName}/${item.name || item.id}` : (item.name || item.id),
-                url: `https://gofile.io/d/${folderId}`,
+                url: `https://gofile.io/d/${publicFolderRef}`,
                 password: '',
                 source: 'gofile:account',
                 isAccountFile: true
@@ -523,15 +525,15 @@ async function main() {
   const state = await loadState();
   const targets = await discoverTargets(args.links);
 
-  // If GOFILE_TOKEN is set (and GOFILE_SCAN_ACCOUNT !== 'false'), scan all files in the Gofile account
-  let client = null;
+  // If GOFILE_TOKEN is set (and GOFILE_SCAN_ACCOUNT !== 'false'), use it ONLY to list public files in the Gofile account;
+  // actual downloads always use a separate anonymous guest token so owner token is never used for bulk downloading.
   const shouldScanAccount = Boolean((process.env.GOFILE_TOKEN || '').trim()) && process.env.GOFILE_SCAN_ACCOUNT !== 'false';
   if (shouldScanAccount && args.links.length === 0) {
-    client = await createGofileClient();
-    const rootId = await client.getAccountRoot();
+    const accountClient = await createGofileClient({ forceGuest: false });
+    const rootId = await accountClient.getAccountRoot();
     if (rootId) {
       const existingFolderIds = new Set(targets.map((t) => t.contentId));
-      const accountFiles = await client.getAccountFiles(rootId);
+      const accountFiles = await accountClient.getAccountFiles(rootId);
       let addedCount = 0;
       for (const fileTarget of accountFiles) {
         if (!existingFolderIds.has(fileTarget.parentFolderId) && !targets.some((t) => t.contentId === fileTarget.contentId)) {
@@ -539,7 +541,7 @@ async function main() {
           addedCount += 1;
         }
       }
-      console.log(`[Discovery] Quét tài khoản Gofile -> tìm thấy ${accountFiles.length} file (thêm ${addedCount} file vào lịch).`);
+      console.log(`[Discovery] Quét tài khoản Gofile -> tìm thấy ${accountFiles.length} file public (thêm ${addedCount} file vào lịch).`);
     }
   }
 
@@ -608,9 +610,7 @@ async function main() {
     await sleep(jitterSec * 1000);
   }
 
-  if (!client) {
-    client = await createGofileClient();
-  }
+  const client = await createGofileClient({ forceGuest: true });
 
   let totalBytesAll = 0;
   let successCount = 0;
