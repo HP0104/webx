@@ -254,7 +254,7 @@ export async function listGofileAccountFiles(gofileToken) {
     let page = 1;
     let hasMore = true;
     while (hasMore) {
-      const wt = await generateWT(token);
+      const wt = await Promise.resolve(generateWT(token));
       const query = new URLSearchParams({
         page: String(page),
         pageSize: '100',
@@ -265,7 +265,7 @@ export async function listGofileAccountFiles(gofileToken) {
         headers: {
           Authorization: `Bearer ${token}`,
           'X-Website-Token': wt,
-          'X-BL': 'en-US'
+          'X-BL': navigator.language || ''
         }
       });
       const json = await res.json().catch(() => null);
