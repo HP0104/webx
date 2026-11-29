@@ -409,6 +409,71 @@ async function createGofileClient() {
 
       return files;
     },
+    async getAccountFiles(rootFolderId, visited = new Set()) {
+      const accountFiles = [];
+      const walk = async (folderId, folderLabel = '') => {
+        if (!folderId || visited.has(folderId)) return;
+        visited.add(folderId);
+
+        let page = 1;
+        let hasMore = true;
+        while (hasMore) {
+          const envelope = await this.getContents(folderId, { page, pageSize: 100 });
+          const data = envelope.data || {};
+          const currentName = folderLabel || (data.name && data.name !== 'root' ? data.name : '');
+          const children = Object.values(data.children || {});
+
+          for (const item of children) {
+            if (item.type === 'folder') {
+              const nextLabel = currentName ? `${currentName}/${item.name}` : item.name;
+              await walk(item.id, nextLabel);
+            } else if (item.type === 'file') {
+              accountFiles.push({
+                contentId: item.id,
+                parentFolderId: folderId,
+                fileName: item.name || item.id,
+                title: currentName ? `${currentName}/${item.name || item.id}` : (item.name || item.id),
+                url: `https://gofile.io/d/${folderId}`,
+                password: '',
+                source: 'gofile:account',
+                isAccountFile: true
+              });
+            }
+          }
+
+          hasMore = Boolean(envelope.metadata?.hasNextPage);
+          page += 1;
+        }
+      };
+
+      await walk(rootFolderId, '');
+      return accountFiles;
+    },
+    async getAuthorizedFileFromFolder(folderId, fileId, password = '') {
+      let page = 1;
+      let hasMore = true;
+      while (hasMore) {
+        const envelope = await this.getContents(folderId, { page, pageSize: 100, password });
+        const data = envelope.data || {};
+        if (data.canAccess === false) {
+          throw new Error(`Không có quyền truy cập folder ${folderId}`);
+        }
+        const children = Object.values(data.children || {});
+        const match = children.find((item) => item.id === fileId && item.type === 'file');
+        if (match && match.link) {
+          return {
+            id: match.id,
+            name: match.name || match.id,
+            size: Number(match.size) || 0,
+            link: match.link,
+            isFrozen: Boolean(match.isFrozen)
+          };
+        }
+        hasMore = Boolean(envelope.metadata?.hasNextPage);
+        page += 1;
+      }
+      return null;
+    },
     async streamDiscardDownload(file) {
       const startedAt = Date.now();
       const res = await fetch(file.link, {
@@ -458,19 +523,23 @@ async function main() {
   const state = await loadState();
   const targets = await discoverTargets(args.links);
 
-  // If GOFILE_TOKEN + GOFILE_SCAN_ACCOUNT=true, include account root folder too
+  // If GOFILE_TOKEN is set (and GOFILE_SCAN_ACCOUNT !== 'false'), scan all files in the Gofile account
   let client = null;
-  if (process.env.GOFILE_TOKEN && process.env.GOFILE_SCAN_ACCOUNT === 'true' && args.links.length === 0) {
+  const shouldScanAccount = Boolean((process.env.GOFILE_TOKEN || '').trim()) && process.env.GOFILE_SCAN_ACCOUNT !== 'false';
+  if (shouldScanAccount && args.links.length === 0) {
     client = await createGofileClient();
     const rootId = await client.getAccountRoot();
-    if (rootId && !targets.some((t) => t.contentId === rootId)) {
-      targets.push({
-        contentId: rootId,
-        url: `https://gofile.io/d/${rootId}`,
-        title: 'Gofile Account Root',
-        password: '',
-        source: 'gofile:account-root'
-      });
+    if (rootId) {
+      const existingFolderIds = new Set(targets.map((t) => t.contentId));
+      const accountFiles = await client.getAccountFiles(rootId);
+      let addedCount = 0;
+      for (const fileTarget of accountFiles) {
+        if (!existingFolderIds.has(fileTarget.parentFolderId) && !targets.some((t) => t.contentId === fileTarget.contentId)) {
+          targets.push(fileTarget);
+          addedCount += 1;
+        }
+      }
+      console.log(`[Discovery] Quét tài khoản Gofile -> tìm thấy ${accountFiles.length} file (thêm ${addedCount} file vào lịch).`);
     }
   }
 
@@ -556,7 +625,13 @@ async function main() {
     console.log(`\n[Process] ${target.title} -> ${target.url}`);
     const entry = state.items[target.contentId] || {};
     try {
-      const files = await client.listAllFiles(target.contentId, target.password);
+      let files = [];
+      if (target.isAccountFile && target.parentFolderId) {
+        const singleFile = await client.getAuthorizedFileFromFolder(target.parentFolderId, target.contentId, target.password);
+        if (singleFile) files = [singleFile];
+      } else {
+        files = await client.listAllFiles(target.contentId, target.password);
+      }
       if (files.length === 0) {
         console.log('  ! Không có file nào trong folder/link này.');
         entry.lastStatus = 'empty';

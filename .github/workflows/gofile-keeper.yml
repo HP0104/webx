@@ -59,6 +59,7 @@ jobs:
           MAX_LINKS_PER_RUN: '3'
           MAX_RUN_MINUTES: '40'
           GOFILE_TOKEN: ${{ secrets.GOFILE_TOKEN }}
+          GOFILE_SCAN_ACCOUNT: 'true'
           GOFILE_LINKS: ${{ secrets.GOFILE_LINKS }}
 
       - name: Save Gofile Keeper schedule state
