@@ -166,16 +166,11 @@ function Home() {
                       {game.title}
                     </h3>
                     
-                    {/* Ngày cập nhật */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.78rem', color: 'var(--color-text-muted)', marginBottom: '0.6rem' }}>
-                      <Clock size={12} color="var(--color-accent)" />
-                      <span>Cập nhật: {formatCardDate(game.updatedAt || game.createdAt || game.releaseDate)}</span>
-                    </div>
-
                     <div className="game-meta" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span className="game-price" style={{ color: 'var(--color-success)', fontWeight: 'bold', fontSize: '1rem' }}>
-                        {(!game.price || Number(game.price) === 0) ? 'MIỄN PHÍ' : `${(Number(game.price) || 0).toLocaleString('vi-VN')} đ`}
-                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.78rem', color: 'var(--color-text-muted)' }}>
+                        <Clock size={12} color="var(--color-accent)" />
+                        <span>Cập nhật: {formatCardDate(game.updatedAt || game.createdAt || game.releaseDate)}</span>
+                      </div>
                       <div className="game-stats" style={{ display: 'flex', alignItems: 'center', gap: '0.2rem', color: '#f8b319' }}>
                         <Star size={14} fill="currentColor" />
                         <span style={{ fontSize: '0.9rem', fontWeight: 'bold' }}>{game.rating ? game.rating.toFixed(1) : '5.0'}</span>
@@ -341,15 +336,10 @@ function Home() {
                     {game.title}
                   </h3>
 
-                  {/* Lượt xem thực tế */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.78rem', color: '#ff6262', fontWeight: '600', marginBottom: '0.6rem' }}>
-                    <span>🔥 {(game.views || 0).toLocaleString('vi-VN')} lượt xem</span>
-                  </div>
-
                   <div className="game-meta" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span className="game-price" style={{ color: 'var(--color-success)', fontWeight: 'bold', fontSize: '1rem' }}>
-                      {(!game.price || Number(game.price) === 0) ? 'MIỄN PHÍ' : `${(Number(game.price) || 0).toLocaleString('vi-VN')} đ`}
-                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.78rem', color: '#ff6262', fontWeight: '600' }}>
+                      <span>🔥 {(game.views || 0).toLocaleString('vi-VN')} lượt xem</span>
+                    </div>
                     <div className="game-stats" style={{ display: 'flex', alignItems: 'center', gap: '0.2rem', color: '#f8b319' }}>
                       <Star size={14} fill="currentColor" />
                       <span style={{ fontSize: '0.9rem', fontWeight: 'bold' }}>{game.rating ? game.rating.toFixed(1) : '5.0'}</span>

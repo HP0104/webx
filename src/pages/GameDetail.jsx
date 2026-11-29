@@ -1,17 +1,16 @@
 import { useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { ShoppingCart, Download, ArrowLeft, Monitor, History, Calendar } from 'lucide-react';
+import { Download, ArrowLeft, Monitor, History, Calendar } from 'lucide-react';
 import { useAppContext } from '../App';
 import { db } from '../firebase';
 import { doc, updateDoc, increment } from 'firebase/firestore';
 import { findGameByRouteParam, getGamePath } from '../utils/gameRoutes';
-import { formatOwnershipDate, getGameOwnership } from '../utils/ownership';
 import ErrorReportButton from '../components/ErrorReportButton';
 
 function GameDetail() {
   const { gameSlug } = useParams();
   const navigate = useNavigate();
-  const { user, buyGame, ownedGames, games, loadingGames } = useAppContext();
+  const { games, loadingGames } = useAppContext();
   
   const game = findGameByRouteParam(games, gameSlug);
 
@@ -61,25 +60,6 @@ function GameDetail() {
       </div>
     );
   }
-
-  const ownership = getGameOwnership(ownedGames, game.id);
-  const isOwned = ownership.isActive;
-  const expiresAtText = formatOwnershipDate(ownership.record?.expiresAt);
-
-  const handleBuy = async () => {
-    if (!user) return alert('Vui lòng đăng nhập để mua game!');
-    const result = await buyGame(game);
-
-    if (result?.ok && result?.reason === 'already_owned') {
-      alert('Bạn vẫn còn quyền sở hữu game này.');
-    } else if (result?.ok) {
-      alert(`Mua game thành công! Bạn có thể tải game trong 2 tháng${result.ownership?.expiresAt ? `, đến ngày ${formatOwnershipDate(result.ownership.expiresAt)}` : ''}.`);
-    } else if (result?.reason === 'save_failed') {
-      alert('Mua game thất bại do không lưu được vào tài khoản. Vui lòng thử lại.');
-    } else {
-      alert('Số dư không đủ, vui lòng nạp thêm tiền!');
-    }
-  };
 
   return (
     <div className="game-detail-page" style={{ maxWidth: '1000px', margin: '0 auto', paddingBottom: '4rem' }}>
@@ -261,49 +241,26 @@ function GameDetail() {
           </div>
 
           <div className="detail-buy-panel" style={{ position: 'sticky', top: '100px', backgroundColor: 'var(--color-bg-secondary)', padding: '1.5rem', borderRadius: '12px', height: 'fit-content', border: '1px solid var(--color-border)' }}>
-            <h2 style={{ color: 'var(--color-text-light)', marginBottom: '1.5rem', fontSize: '1.2rem' }}>Mua {game.title}</h2>
-            <div style={{ fontSize: '1.8rem', color: 'var(--color-success)', fontWeight: 'bold', marginBottom: '1.5rem' }}>
-              {(!game.price || Number(game.price) === 0) ? 'Miễn phí' : `${(Number(game.price) || 0).toLocaleString('vi-VN')} VNĐ`}
-            </div>
-            
-            {isOwned ? (
-              <>
-                <a 
-                  href={game.downloadUrl || '#'} 
-                  target={game.downloadUrl ? "_blank" : "_self"} 
-                  rel="noreferrer" 
-                  className="btn btn-primary" 
-                  style={{ display: 'flex', width: '100%', justifyContent: 'center', padding: '1rem', borderRadius: '8px' }}
-                  onClick={(e) => {
-                    if (!game.downloadUrl) e.preventDefault();
-                  }}
-                >
-                  <Download size={20} /> Tải xuống ngay
-                </a>
-                {expiresAtText && (
-                  <div style={{ marginTop: '0.75rem', color: 'var(--color-success)', fontSize: '0.85rem', textAlign: 'center', lineHeight: 1.5, fontWeight: 600 }}>
-                    Hạn sở hữu đến: {expiresAtText}
-                  </div>
-                )}
-                <div style={{ marginTop: '0.85rem', color: 'var(--color-text-light)', fontSize: '0.9rem', textAlign: 'center', lineHeight: 1.5 }}>
-                  Mật khẩu giải nén là: <strong>web18p.xyz</strong>
-                </div>
-              </>
-            ) : (
-              <>
-                {ownership.isExpired && expiresAtText && (
-                  <div style={{ marginBottom: '1rem', padding: '0.85rem', borderRadius: '8px', border: '1px solid rgba(255, 77, 79, 0.35)', color: '#ff7875', backgroundColor: 'rgba(255, 77, 79, 0.08)', fontSize: '0.85rem', lineHeight: 1.5 }}>
-                    Quyền sở hữu đã hết hạn ngày {expiresAtText}. Vui lòng mua lại để tải game.
-                  </div>
-                )}
-                <button onClick={handleBuy} className="btn btn-success" style={{ width: '100%', justifyContent: 'center', padding: '1rem', borderRadius: '8px' }}>
-                  <ShoppingCart size={20} /> {ownership.isExpired ? 'Mua lại ngay' : 'Mua ngay'}
-                </button>
-              </>
-            )}
+            <h2 style={{ color: 'var(--color-text-light)', marginBottom: '1.5rem', fontSize: '1.2rem' }}>Tải {game.title}</h2>
 
-            <div style={{ marginTop: '1.5rem', fontSize: '0.8rem', color: 'var(--color-text-muted)', textAlign: 'center' }}>
-              Thanh toán bảo mật qua Ví điện tử
+            <a
+              href={game.downloadUrl || '#'}
+              target={game.downloadUrl ? "_blank" : "_self"}
+              rel="noreferrer"
+              className="btn btn-primary"
+              style={{ display: 'flex', width: '100%', justifyContent: 'center', padding: '1rem', borderRadius: '8px', opacity: game.downloadUrl ? 1 : 0.6 }}
+              onClick={(e) => {
+                if (!game.downloadUrl) {
+                  e.preventDefault();
+                  alert('Link tải game hiện chưa được cập nhật.');
+                }
+              }}
+            >
+              <Download size={20} /> Tải xuống ngay
+            </a>
+
+            <div style={{ marginTop: '1rem', color: 'var(--color-text-light)', fontSize: '0.9rem', textAlign: 'center', lineHeight: 1.5 }}>
+              Mật khẩu giải nén là: <strong>web18p.xyz</strong>
             </div>
 
             {/* Error Report Button */}

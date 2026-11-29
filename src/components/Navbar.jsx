@@ -1,13 +1,13 @@
 import React, { useState, useDeferredValue, useMemo } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
-import { Wallet, User, LogOut, ShieldAlert, Menu, X, ChevronDown, Search, Film } from 'lucide-react';
+import { User, LogOut, ShieldAlert, Menu, X, ChevronDown, Search, Film } from 'lucide-react';
 import { useAppContext } from '../App';
 import { getGamePath } from '../utils/gameRoutes';
 import { matchSearch } from '../utils/searchUtils';
 import { getVideoThumbnail } from '../utils/videoUtils';
 
 function Navbar() {
-  const { user, logout, balance, games, videos = [], manga = [] } = useAppContext();
+  const { user, logout, games, videos = [], manga = [] } = useAppContext();
   const navigate = useNavigate();
   const location = useLocation();
   const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -301,26 +301,7 @@ function Navbar() {
                       ) : item.itemType === 'manga' ? (
                         <span style={{ fontSize: '0.75rem', color: '#a855f7', border: '1px solid #a855f7', padding: '1px 4px', borderRadius: '4px' }}>Truyện</span>
                       ) : (
-                        (!item.price || Number(item.price) === 0) ? (
-                          <span style={{ fontSize: '0.8rem', color: '#a3a3a3' }}>Game Miễn phí</span>
-                        ) : (
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                            <span style={{ fontSize: '0.75rem', color: '#1a9fff', border: '1px solid #1a9fff', padding: '1px 4px', borderRadius: '4px' }}>Game</span>
-                            {Number(item.discount) > 0 && (
-                              <span style={{ backgroundColor: '#4c6b22', color: '#a3cf06', fontSize: '0.7rem', padding: '0.05rem 0.2rem', borderRadius: '2px', fontWeight: 'bold' }}>
-                                -{item.discount}%
-                              </span>
-                            )}
-                            {Number(item.discount) > 0 && (
-                              <span style={{ fontSize: '0.7rem', textDecoration: 'line-through', color: '#626366' }}>
-                                {(Number(item.price) || 0).toLocaleString('vi-VN')}đ
-                              </span>
-                            )}
-                            <span style={{ fontSize: '0.8rem', color: '#acb2b8', fontWeight: 'bold' }}>
-                              {(Number(item.discount) > 0 ? ((Number(item.price) || 0) * (1 - Number(item.discount) / 100)) : (Number(item.price) || 0)).toLocaleString('vi-VN')}đ
-                            </span>
-                          </div>
-                        )
+                        <span style={{ fontSize: '0.75rem', color: '#1a9fff', border: '1px solid #1a9fff', padding: '1px 4px', borderRadius: '4px' }}>Game</span>
                       )}
                     </div>
                   </div>
@@ -334,11 +315,6 @@ function Navbar() {
       <div className="nav-actions">
         {user ? (
           <>
-            <Link to="/wallet" className="balance-tag">
-              <Wallet size={18} />
-              <span>{balance.toLocaleString('vi-VN')} đ</span>
-            </Link>
-            
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.8rem' }}>
               {(user.role === 'uploader' || user.role === 'admin') && (
                 <Link to="/uploader" style={{ color: '#00d2d3', display: 'flex', alignItems: 'center' }} title="Kênh Uploader (Đăng Video)">

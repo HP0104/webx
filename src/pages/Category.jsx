@@ -246,10 +246,7 @@ function Category() {
                       ))}
                     </div>
 
-                    <div className="game-meta">
-                      <span className="game-price">
-                        {(!game.price || Number(game.price) === 0) ? 'MIỄN PHÍ' : `${(Number(game.price) || 0).toLocaleString('vi-VN')} đ`}
-                      </span>
+                    <div className="game-meta" style={{ justifyContent: 'flex-end' }}>
                       <div className="game-stats">
                         <Star size={14} fill="currentColor" />
                         <span>{game.rating ? game.rating.toFixed(1) : '4.9'}</span>

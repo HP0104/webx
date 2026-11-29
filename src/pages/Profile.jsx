@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { User, Wallet, Gamepad2, Download, Save, Mail, Lock, ShieldCheck, ShoppingCart, Play } from 'lucide-react';
+import { User, Gamepad2, Download, Save, Mail, Lock, ShieldCheck, Play } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAppContext } from '../App';
 import { updatePassword, updateEmail } from 'firebase/auth';
@@ -8,7 +8,7 @@ import { getGamePath } from '../utils/gameRoutes';
 import { formatOwnershipDate, getGameOwnership } from '../utils/ownership';
 
 function Profile() {
-  const { user, balance, ownedGames, games, updateUserInfo, logout } = useAppContext();
+  const { user, ownedGames, games, updateUserInfo, logout } = useAppContext();
   const [isEditing, setIsMenuOpen] = useState(false);
   const [formData, setFormData] = useState({
     username: user?.username || '',
@@ -142,18 +142,6 @@ function Profile() {
                 </div>
               </div>
             </div>
-            
-            <div style={{ padding: '1rem', backgroundColor: 'rgba(255, 255, 255, 0.03)', borderRadius: '8px', marginBottom: '1.5rem' }}>
-              <div style={{ color: 'var(--color-text-muted)', marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.85rem' }}>
-                <Wallet size={16} /> Số dư ví
-              </div>
-              <div style={{ fontSize: '1.6rem', color: 'var(--color-accent)', fontWeight: 'bold' }}>
-                {balance.toLocaleString('vi-VN')} đ
-              </div>
-              <Link to="/wallet" className="btn btn-primary" style={{ width: '100%', justifyContent: 'center', marginTop: '1rem' }}>
-                Nạp thêm tiền
-              </Link>
-            </div>
 
             {!isEditing ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
@@ -244,8 +232,8 @@ function Profile() {
                               </span>
                             </>
                           ) : (
-                            <Link to={getGamePath(game)} className="btn btn-success" style={{ padding: '0.5rem 1rem', fontSize: '0.85rem' }}>
-                              <ShoppingCart size={16} /> Mua lại
+                            <Link to={getGamePath(game)} className="btn btn-primary" style={{ padding: '0.5rem 1rem', fontSize: '0.85rem' }}>
+                              <Download size={16} /> Xem &amp; Tải game
                             </Link>
                           )}
                         </div>

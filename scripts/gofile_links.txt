@@ -1,0 +1,4 @@
+# Danh sách link Gofile bổ sung (nếu muốn bot tải thêm các link ngoài collection `games` trên Firestore)
+# Mỗi dòng 1 link dạng: https://gofile.io/d/AbCdEf
+# Nếu folder có mật khẩu, ghi thêm dấu | và mật khẩu: https://gofile.io/d/AbCdEf|matkhau123
+# Các dòng bắt đầu bằng # sẽ được bỏ qua.

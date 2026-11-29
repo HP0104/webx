@@ -22,7 +22,6 @@ import ErrorBoundary from './components/ErrorBoundary';
 
 // Lazy-loaded routes & heavy components for high initial load performance
 const Auth = lazy(() => import('./pages/Auth'));
-const Wallet = lazy(() => import('./pages/Wallet'));
 const GameDetail = lazy(() => import('./pages/GameDetail'));
 const Profile = lazy(() => import('./pages/Profile'));
 const Admin = lazy(() => import('./pages/Admin'));
@@ -258,7 +257,7 @@ function AppContent({ user, authLoading }) {
                 <Route path="/games" element={<Category />} />
                 <Route path="/game/:gameSlug" element={<GameDetail />} />
                 <Route path="/auth" element={authLoading ? authFallback : (!user ? <Auth /> : <Navigate to="/" />)} />
-                <Route path="/wallet" element={authLoading ? authFallback : (user ? <Wallet /> : <Navigate to="/auth" />)} />
+                <Route path="/wallet" element={<Navigate to="/" replace />} />
                 <Route path="/profile" element={authLoading ? authFallback : (user ? <Profile /> : <Navigate to="/auth" />)} />
                 <Route path="/admin" element={authLoading ? authFallback : (user?.role === 'admin' ? <Admin /> : <Navigate to="/" />)} />
                 <Route path="/uploader" element={authLoading ? authFallback : ((user?.role === 'uploader' || user?.role === 'admin') ? <UploaderDashboard /> : <Navigate to={user ? "/" : "/auth"} />)} />

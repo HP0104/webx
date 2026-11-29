@@ -33,3 +33,4 @@ check_*.js
 check_*.mjs
 scratch/
 tools/
+.gofile-keeper-state.json
