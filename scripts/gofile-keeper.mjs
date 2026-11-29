@@ -423,24 +423,33 @@ async function createGofileClient({ forceGuest = false } = {}) {
           const currentName = folderLabel || (data.name && data.name !== 'root' ? data.name : '');
           const children = Object.values(data.children || {});
 
+          let skippedPrivateFiles = 0;
           for (const item of children) {
             if (item.type === 'folder') {
               const nextLabel = currentName ? `${currentName}/${item.name}` : item.name;
               await walk(item.id, nextLabel);
             } else if (item.type === 'file') {
-              if (data.public === false) continue;
-              const publicFolderRef = data.code || folderId;
+              if (data.public === false) {
+                skippedPrivateFiles += 1;
+                continue;
+              }
+              const fileShareCode = item.code || data.code || folderId;
               accountFiles.push({
                 contentId: item.id,
-                parentFolderId: publicFolderRef,
+                parentFolderId: folderId,
                 fileName: item.name || item.id,
                 title: currentName ? `${currentName}/${item.name || item.id}` : (item.name || item.id),
-                url: `https://gofile.io/d/${publicFolderRef}`,
+                url: `https://gofile.io/d/${fileShareCode}`,
                 password: '',
                 source: 'gofile:account',
                 isAccountFile: true
               });
             }
+          }
+          if (skippedPrivateFiles > 0) {
+            console.warn(
+              `[Discovery] Cảnh báo: Thư mục "${currentName || folderId}" đang ở chế độ Private (public: false) -> bỏ qua ${skippedPrivateFiles} file. Hãy bật Public trên Gofile để khách và bot tải được.`
+            );
           }
 
           hasMore = Boolean(envelope.metadata?.hasNextPage);

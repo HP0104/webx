@@ -192,3 +192,147 @@ export async function shortenUrlWithLink4m(targetUrl, { apiToken = '' } = {}) {
 
   throw lastError || new Error('Không thể kết nối máy chủ rút gọn Link4M.');
 }
+
+let wtLoaderPromise = null;
+
+function ensureGofileWtGenerator() {
+  if (typeof globalThis.generateWT === 'function') {
+    return Promise.resolve(globalThis.generateWT);
+  }
+  if (wtLoaderPromise) return wtLoaderPromise;
+
+  wtLoaderPromise = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = 'https://gofile.io/js/wt.obf.js';
+    script.async = true;
+    script.onload = () => {
+      if (typeof globalThis.generateWT === 'function') {
+        resolve(globalThis.generateWT);
+      } else {
+        wtLoaderPromise = null;
+        reject(new Error('Không khởi tạo được bộ tạo X-Website-Token của Gofile.'));
+      }
+    };
+    script.onerror = () => {
+      wtLoaderPromise = null;
+      reject(new Error('Không tải được script xác thực từ gofile.io.'));
+    };
+    document.head.appendChild(script);
+  });
+
+  return wtLoaderPromise;
+}
+
+/**
+ * Scan folders and files in the owner's Gofile account.
+ */
+export async function listGofileAccountFiles(gofileToken) {
+  const token = String(gofileToken || '').trim();
+  if (!token) {
+    throw new Error('Vui lòng nhập Gofile API Token.');
+  }
+
+  const generateWT = await ensureGofileWtGenerator();
+
+  const accRes = await fetch('https://api.gofile.io/accounts/website', {
+    headers: { Authorization: `Bearer ${token}` }
+  });
+  const accJson = await accRes.json().catch(() => null);
+  if (!accRes.ok || accJson?.status !== 'ok' || !accJson?.data?.rootFolder) {
+    throw new Error(`Không lấy được thông tin tài khoản Gofile (${accJson?.status || accRes.status}).`);
+  }
+
+  const rootFolderId = accJson.data.rootFolder;
+  const folders = [];
+  const files = [];
+  const visited = new Set();
+
+  const walk = async (folderId, folderLabel = '') => {
+    if (!folderId || visited.has(folderId)) return;
+    visited.add(folderId);
+
+    let page = 1;
+    let hasMore = true;
+    while (hasMore) {
+      const wt = await generateWT(token);
+      const query = new URLSearchParams({
+        page: String(page),
+        pageSize: '100',
+        sortField: 'createTime',
+        sortDirection: '-1'
+      });
+      const res = await fetch(`https://api.gofile.io/contents/${encodeURIComponent(folderId)}?${query}`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-Website-Token': wt,
+          'X-BL': 'en-US'
+        }
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || json?.status !== 'ok' || !json?.data) {
+        throw new Error(`Lỗi đọc thư mục Gofile (${json?.status || res.status}).`);
+      }
+
+      const data = json.data;
+      const currentName = folderLabel || (data.name && data.name !== 'root' ? data.name : 'root');
+      if (page === 1 && !data.isRoot && data.name !== 'root') {
+        folders.push({
+          id: data.id || folderId,
+          code: data.code || '',
+          name: currentName,
+          isPublic: data.public !== false
+        });
+      }
+
+      const children = Object.values(data.children || {});
+      for (const item of children) {
+        if (item.type === 'folder') {
+          const nextName = folderLabel ? `${folderLabel}/${item.name}` : item.name;
+          await walk(item.id, nextName);
+        } else if (item.type === 'file') {
+          const shareCode = item.code || data.code || folderId;
+          files.push({
+            id: item.id,
+            code: shareCode,
+            name: item.name || item.id,
+            size: Number(item.size) || 0,
+            folderId: data.id || folderId,
+            folderName: currentName,
+            folderPublic: data.public !== false,
+            shareUrl: `https://gofile.io/d/${shareCode}`
+          });
+        }
+      }
+
+      hasMore = Boolean(json.metadata?.hasNextPage);
+      page += 1;
+    }
+  };
+
+  await walk(rootFolderId, '');
+  return { rootFolderId, folders, files };
+}
+
+/**
+ * Toggle Gofile folder public access so visitors & guest keeper bot can download files inside.
+ */
+export async function setGofileFolderPublic(gofileToken, folderId, isPublic = true) {
+  const token = String(gofileToken || '').trim();
+  if (!token) throw new Error('Thiếu Gofile API Token.');
+  const res = await fetch(`https://api.gofile.io/contents/${encodeURIComponent(folderId)}/update`, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      attribute: 'public',
+      attributeValue: Boolean(isPublic)
+    })
+  });
+  const json = await res.json().catch(() => null);
+  if (!res.ok || json?.status !== 'ok') {
+    throw new Error(`Không đổi được trạng thái Public (${json?.status || res.status}).`);
+  }
+  return true;
+}

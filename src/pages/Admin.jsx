@@ -9,6 +9,7 @@ import AdminStats from '../components/Admin/AdminStats';
 import UserManager from '../components/Admin/UserManager';
 import GameForm from '../components/Admin/GameForm';
 import GameList from '../components/Admin/GameList';
+import GofileSyncPanel from '../components/Admin/GofileSyncPanel';
 import VideoForm from '../components/Admin/VideoForm';
 import VideoList from '../components/Admin/VideoList';
 import ErrorReportManager from '../components/Admin/ErrorReportManager';
@@ -368,6 +369,15 @@ function Admin() {
                 setGeminiApiKey={setGeminiApiKey}
                 onSaveGame={handleSaveGame}
                 onCancelEdit={handleCancelEdit}
+              />
+              <GofileSyncPanel
+                games={games}
+                onUpdateGame={updateGameInStore}
+                onPrefillNewGame={({ title, downloadUrl }) => {
+                  setEditingGameId(null);
+                  setNewGame({ ...INITIAL_FORM_STATE, title, downloadUrl });
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
               />
               <GameList
                 games={games}
