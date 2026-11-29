@@ -16,6 +16,11 @@ export default defineConfig({
         target: 'https://catbox.moe',
         changeOrigin: true,
         rewrite: () => '/user/api.php'
+      },
+      '/api/shorten-link4m': {
+        target: 'https://link4m.co',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api\/shorten-link4m/, '/api-shorten/v2')
       }
     }
   },

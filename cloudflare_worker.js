@@ -449,6 +449,77 @@ export default {
       }
     }
 
+    // Proxy endpoint for Link4M URL shortening (bypasses browser CORS)
+    if (url.pathname === "/api/shorten-link4m") {
+      const shortenCorsHeaders = getCorsHeaders(request);
+
+      if (request.method === "OPTIONS") {
+        return new Response(null, { headers: shortenCorsHeaders });
+      }
+
+      if (!isOriginAllowed(request, env)) {
+        return new Response(JSON.stringify({ status: "error", message: "Origin không được phép." }), {
+          status: 403,
+          headers: { ...shortenCorsHeaders, "Content-Type": "application/json" }
+        });
+      }
+
+      try {
+        let targetUrl = url.searchParams.get("url") || "";
+        let apiToken = url.searchParams.get("api") || url.searchParams.get("apiToken") || "";
+
+        if (request.method === "POST") {
+          const body = await request.json().catch(() => ({}));
+          if (!targetUrl && body?.url) targetUrl = String(body.url);
+          if (!apiToken && (body?.apiToken || body?.api)) apiToken = String(body.apiToken || body.api);
+        }
+
+        targetUrl = targetUrl.trim();
+        apiToken = (apiToken || env?.LINK4M_API_TOKEN || "").trim();
+
+        if (!apiToken) {
+          return new Response(JSON.stringify({ status: "error", message: "Thiếu Link4M API Token." }), {
+            status: 400,
+            headers: { ...shortenCorsHeaders, "Content-Type": "application/json" }
+          });
+        }
+
+        if (!/^https?:\/\/.+/i.test(targetUrl)) {
+          return new Response(JSON.stringify({ status: "error", message: "URL đích không hợp lệ." }), {
+            status: 400,
+            headers: { ...shortenCorsHeaders, "Content-Type": "application/json" }
+          });
+        }
+
+        const link4mEndpoint = `https://link4m.co/api-shorten/v2?api=${encodeURIComponent(apiToken)}&url=${encodeURIComponent(targetUrl)}`;
+        const upstream = await fetch(link4mEndpoint, {
+          method: "GET",
+          headers: {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+            "Accept": "application/json, text/plain, */*"
+          }
+        });
+
+        const rawText = await upstream.text();
+        let data = null;
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          data = { status: "error", message: rawText || `HTTP ${upstream.status}` };
+        }
+
+        return new Response(JSON.stringify(data), {
+          status: upstream.status,
+          headers: { ...shortenCorsHeaders, "Content-Type": "application/json" }
+        });
+      } catch (err) {
+        return new Response(JSON.stringify({ status: "error", message: err.message }), {
+          status: 500,
+          headers: { ...shortenCorsHeaders, "Content-Type": "application/json" }
+        });
+      }
+    }
+
     if (url.pathname === "/resolve-login" && request.method === "POST") {
       try {
         const body = await request.json().catch(() => ({}));

@@ -1,6 +1,10 @@
-import { useState } from 'react';
-import { Plus, Upload, X } from 'lucide-react';
+import { useState, useEffect, useRef } from 'react';
+import { Plus, Upload, X, Link2, CloudUpload, Loader2 } from 'lucide-react';
 import { searchSteamThenTranslateGameInfo } from '../../utils/steamInfoHelper';
+import { uploadFileToGofile, shortenUrlWithLink4m, formatFileSize } from '../../utils/gameUploadHelper';
+
+const GOFILE_TOKEN_STORAGE_KEY = 'web18p_gofile_api_token';
+const LINK4M_TOKEN_STORAGE_KEY = 'web18p_link4m_api_token';
 
 function GameForm({
   newGame,
@@ -17,12 +21,41 @@ function GameForm({
   const [currentUpdateLog, setCurrentUpdateLog] = useState('');
   const [manualScreenshotUrl, setManualScreenshotUrl] = useState('');
 
+  // Gofile + Link4M state
+  const [gofileToken, setGofileToken] = useState(() => localStorage.getItem(GOFILE_TOKEN_STORAGE_KEY) || '');
+  const [link4mToken, setLink4mToken] = useState(() => localStorage.getItem(LINK4M_TOKEN_STORAGE_KEY) || '');
+  const [selectedGameFile, setSelectedGameFile] = useState(null);
+  const [autoShortenLink4m, setAutoShortenLink4m] = useState(true);
+  const [autoPublishAfterUpload, setAutoPublishAfterUpload] = useState(true);
+  const [uploadState, setUploadState] = useState({
+    status: 'idle', // idle | uploading | shortening | publishing | done | error
+    percent: 0,
+    loaded: 0,
+    total: 0,
+    speedBps: 0,
+    message: '',
+    gofileUrl: ''
+  });
+  const uploadAbortRef = useRef(null);
+  const gameFileInputRef = useRef(null);
+
+  useEffect(() => {
+    if (gofileToken.trim()) localStorage.setItem(GOFILE_TOKEN_STORAGE_KEY, gofileToken.trim());
+    else localStorage.removeItem(GOFILE_TOKEN_STORAGE_KEY);
+  }, [gofileToken]);
+
+  useEffect(() => {
+    if (link4mToken.trim()) localStorage.setItem(LINK4M_TOKEN_STORAGE_KEY, link4mToken.trim());
+    else localStorage.removeItem(LINK4M_TOKEN_STORAGE_KEY);
+  }, [link4mToken]);
+
   // Clear fields when editingGameId changes (like starting/canceling edit)
   const [prevEditingId, setPrevEditingId] = useState(editingGameId);
   if (prevEditingId !== editingGameId) {
     setPrevEditingId(editingGameId);
     setCurrentUpdateVersion('');
     setCurrentUpdateLog('');
+    setUploadState({ status: 'idle', percent: 0, loaded: 0, total: 0, speedBps: 0, message: '', gofileUrl: '' });
   }
 
   const handleSearchAI = async () => {
@@ -126,10 +159,9 @@ function GameForm({
     }));
   };
 
-  const handleSubmit = (e) => {
-    e.preventDefault();
+  const buildGamePayload = (overrideDownloadUrl) => {
     const is18Plus = newGame.is18Vn || newGame.is18Uncensored || newGame.is18Pc || newGame.is18Android;
-    
+
     // Process game update logs
     let updatedHistory = [...(newGame.updateHistory || [])];
     let gameUpdatedAt = newGame.updatedAt || new Date().toISOString();
@@ -144,14 +176,14 @@ function GameForm({
         }),
         content: currentUpdateLog.trim()
       };
-      // Prepend to show newest first
       updatedHistory = [newLogEntry, ...updatedHistory];
       gameUpdatedAt = new Date().toISOString();
     }
 
-    const gameData = {
+    return {
       ...newGame,
-      price: Number(newGame.price),
+      downloadUrl: overrideDownloadUrl !== undefined ? overrideDownloadUrl : newGame.downloadUrl,
+      price: Number(newGame.price) || 0,
       rating: Number(newGame.rating) || 5.0,
       downloads: Number(newGame.downloads) || 0,
       is18Plus,
@@ -161,7 +193,169 @@ function GameForm({
       updatedAt: gameUpdatedAt,
       views: newGame.views || 0
     };
+  };
 
+  const isFormReadyForAutoPublish = () => {
+    return Boolean(
+      String(newGame.title || '').trim() &&
+      String(newGame.image || '').trim() &&
+      String(newGame.developer || '').trim() &&
+      (Array.isArray(newGame.tags) ? newGame.tags.length > 0 : String(newGame.tags || '').trim()) &&
+      String(newGame.description || '').trim()
+    );
+  };
+
+  const handleUploadGofileAndPublish = async () => {
+    if (!selectedGameFile) {
+      return alert('Vui lòng chọn file game (.zip, .rar, .7z, .apk...) trước!');
+    }
+    if (autoShortenLink4m && !link4mToken.trim()) {
+      return alert('Vui lòng nhập Link4M API Token (hoặc bỏ chọn tự động rút gọn)!');
+    }
+
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+
+    setUploadState({
+      status: 'uploading',
+      percent: 0,
+      loaded: 0,
+      total: selectedGameFile.size,
+      speedBps: 0,
+      message: `Đang tải "${selectedGameFile.name}" lên Gofile...`,
+      gofileUrl: ''
+    });
+
+    try {
+      const gofileResult = await uploadFileToGofile(selectedGameFile, {
+        token: gofileToken.trim(),
+        signal: controller.signal,
+        onProgress: ({ loaded, total, percent, speedBps, phase }) => {
+          setUploadState(prev => ({
+            ...prev,
+            status: 'uploading',
+            percent,
+            loaded,
+            total,
+            speedBps,
+            message:
+              phase === 'processing'
+                ? 'Đã gửi 100%, Gofile đang hoàn tất xử lý file...'
+                : `Đang tải lên Gofile: ${percent}% (${formatFileSize(loaded)} / ${formatFileSize(total)})`
+          }));
+        }
+      });
+
+      let finalUrl = gofileResult.downloadPage;
+
+      if (autoShortenLink4m) {
+        setUploadState(prev => ({
+          ...prev,
+          status: 'shortening',
+          percent: 100,
+          gofileUrl: gofileResult.downloadPage,
+          message: 'Đã lên Gofile! Đang rút gọn link qua Link4M...'
+        }));
+        const shortened = await shortenUrlWithLink4m(gofileResult.downloadPage, {
+          apiToken: link4mToken.trim()
+        });
+        finalUrl = shortened.shortenedUrl;
+      }
+
+      setNewGame(prev => ({ ...prev, downloadUrl: finalUrl }));
+
+      if (autoPublishAfterUpload) {
+        if (isFormReadyForAutoPublish()) {
+          setUploadState(prev => ({
+            ...prev,
+            status: 'publishing',
+            gofileUrl: gofileResult.downloadPage,
+            message: 'Đang đẩy game lên Web...'
+          }));
+          const payload = buildGamePayload(finalUrl);
+          await onSaveGame(payload);
+          setCurrentUpdateVersion('');
+          setCurrentUpdateLog('');
+          setSelectedGameFile(null);
+          if (gameFileInputRef.current) gameFileInputRef.current.value = '';
+          setUploadState({
+            status: 'done',
+            percent: 100,
+            loaded: selectedGameFile.size,
+            total: selectedGameFile.size,
+            speedBps: 0,
+            gofileUrl: gofileResult.downloadPage,
+            message: `Hoàn tất! Link rút gọn (${finalUrl}) đã được đẩy lên Web.`
+          });
+          return;
+        }
+        setUploadState({
+          status: 'done',
+          percent: 100,
+          loaded: selectedGameFile.size,
+          total: selectedGameFile.size,
+          speedBps: 0,
+          gofileUrl: gofileResult.downloadPage,
+          message: 'Đã upload & điền Link Tải Game! Hãy điền nốt các ô thông tin bắt buộc còn thiếu rồi bấm Thêm/Cập nhật.'
+        });
+        return;
+      }
+
+      setUploadState({
+        status: 'done',
+        percent: 100,
+        loaded: selectedGameFile.size,
+        total: selectedGameFile.size,
+        speedBps: 0,
+        gofileUrl: gofileResult.downloadPage,
+        message: 'Hoàn tất! Đã tự động điền vào ô Link Tải Game.'
+      });
+    } catch (err) {
+      setUploadState(prev => ({
+        ...prev,
+        status: 'error',
+        message: err.message || 'Upload thất bại.'
+      }));
+    } finally {
+      uploadAbortRef.current = null;
+    }
+  };
+
+  const handleShortenCurrentDownloadUrl = async () => {
+    const currentUrl = String(newGame.downloadUrl || '').trim();
+    if (!currentUrl) return alert('Chưa có link trong ô Link Tải Game!');
+    if (!link4mToken.trim()) return alert('Vui lòng nhập Link4M API Token trước!');
+
+    setUploadState(prev => ({
+      ...prev,
+      status: 'shortening',
+      message: 'Đang rút gọn link qua Link4M...'
+    }));
+    try {
+      const { shortenedUrl } = await shortenUrlWithLink4m(currentUrl, { apiToken: link4mToken.trim() });
+      setNewGame(prev => ({ ...prev, downloadUrl: shortenedUrl }));
+      setUploadState(prev => ({
+        ...prev,
+        status: 'done',
+        gofileUrl: currentUrl.includes('gofile.io') ? currentUrl : prev.gofileUrl,
+        message: `Đã rút gọn thành công: ${shortenedUrl}`
+      }));
+    } catch (err) {
+      setUploadState(prev => ({
+        ...prev,
+        status: 'error',
+        message: err.message
+      }));
+    }
+  };
+
+  const handleCancelUpload = () => {
+    uploadAbortRef.current?.abort();
+  };
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    const gameData = buildGamePayload();
     onSaveGame(gameData);
 
     // Reset local log states
@@ -350,7 +544,139 @@ function GameForm({
 
         <textarea className="input-field" placeholder="Mô tả" rows="3" value={newGame.description} onChange={e => setNewGame({...newGame, description: e.target.value})} required />
         <textarea className="input-field" placeholder="Cấu hình hệ thống" rows="2" value={newGame.systemRequirements} onChange={e => setNewGame({...newGame, systemRequirements: e.target.value})} />
-        <input type="text" className="input-field" placeholder="Link Tải Game" value={newGame.downloadUrl} onChange={e => setNewGame({...newGame, downloadUrl: e.target.value})} required />
+
+        {/* Upload lên Gofile + Rút gọn Link4M + Tự đẩy lên Web */}
+        <div style={{ padding: '1rem', border: '1px solid rgba(26, 159, 255, 0.35)', borderRadius: '8px', backgroundColor: 'rgba(26, 159, 255, 0.04)', display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
+          <span style={{ color: '#66c0f4', fontSize: '0.92rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+            <CloudUpload size={17} /> Upload File lên Gofile → Rút gọn Link4M → Đẩy lên Web
+          </span>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.6rem' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+              <label style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>Gofile API Token (lưu trong trình duyệt)</label>
+              <input
+                type="text"
+                className="input-field"
+                placeholder="Dán Gofile API Token..."
+                value={gofileToken}
+                onChange={e => setGofileToken(e.target.value)}
+                autoComplete="off"
+                style={{ margin: 0, fontSize: '0.8rem', WebkitTextSecurity: 'disc' }}
+              />
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+              <label style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>Link4M API Token (lưu trong trình duyệt)</label>
+              <input
+                type="text"
+                className="input-field"
+                placeholder="Dán Link4M API Token..."
+                value={link4mToken}
+                onChange={e => setLink4mToken(e.target.value)}
+                autoComplete="off"
+                style={{ margin: 0, fontSize: '0.8rem', WebkitTextSecurity: 'disc' }}
+              />
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', flexWrap: 'wrap' }}>
+            <input
+              ref={gameFileInputRef}
+              type="file"
+              onChange={e => setSelectedGameFile(e.target.files?.[0] || null)}
+              disabled={['uploading', 'shortening', 'publishing'].includes(uploadState.status)}
+              style={{ flex: 1, minWidth: '200px', fontSize: '0.82rem', color: 'var(--color-text-light)' }}
+            />
+            {['uploading', 'shortening', 'publishing'].includes(uploadState.status) ? (
+              <button
+                type="button"
+                onClick={handleCancelUpload}
+                className="btn"
+                style={{ backgroundColor: 'rgba(255, 77, 79, 0.15)', color: '#ff7875', border: '1px solid #ff4d4f', padding: '0.45rem 0.9rem', fontSize: '0.82rem' }}
+              >
+                Hủy upload
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleUploadGofileAndPublish}
+                disabled={!selectedGameFile}
+                className="btn btn-primary"
+                style={{ padding: '0.45rem 1rem', fontSize: '0.82rem', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '0.4rem', opacity: selectedGameFile ? 1 : 0.6 }}
+              >
+                <CloudUpload size={15} /> Upload &amp; Rút gọn ngay
+              </button>
+            )}
+          </div>
+
+          <div style={{ display: 'flex', gap: '1.2rem', flexWrap: 'wrap', fontSize: '0.8rem', color: 'var(--color-text-light)' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={autoShortenLink4m}
+                onChange={e => setAutoShortenLink4m(e.target.checked)}
+                style={{ accentColor: 'var(--color-accent)' }}
+              />
+              Tự rút gọn qua Link4M
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={autoPublishAfterUpload}
+                onChange={e => setAutoPublishAfterUpload(e.target.checked)}
+                style={{ accentColor: 'var(--color-success)' }}
+              />
+              Tự đẩy game lên Web ngay sau khi xong (nếu đủ thông tin)
+            </label>
+          </div>
+
+          {uploadState.status !== 'idle' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', padding: '0.6rem 0.75rem', borderRadius: '6px', backgroundColor: 'rgba(0, 0, 0, 0.25)', border: '1px solid var(--color-border)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.8rem', color: uploadState.status === 'error' ? '#ff7875' : uploadState.status === 'done' ? '#52c41a' : '#66c0f4' }}>
+                <span style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                  {['uploading', 'shortening', 'publishing'].includes(uploadState.status) && <Loader2 size={14} className="gs-spinner" />}
+                  {uploadState.message}
+                </span>
+                {uploadState.status === 'uploading' && uploadState.speedBps > 0 && (
+                  <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
+                    {formatFileSize(uploadState.speedBps)}/s
+                  </span>
+                )}
+              </div>
+              {['uploading', 'shortening', 'publishing'].includes(uploadState.status) && (
+                <div style={{ width: '100%', height: '6px', backgroundColor: 'rgba(255,255,255,0.08)', borderRadius: '999px', overflow: 'hidden' }}>
+                  <div style={{ width: `${uploadState.percent}%`, height: '100%', backgroundColor: '#1a9fff', transition: 'width 0.2s ease' }} />
+                </div>
+              )}
+              {uploadState.gofileUrl && (
+                <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
+                  Link Gofile gốc: <a href={uploadState.gofileUrl} target="_blank" rel="noreferrer" style={{ color: '#66c0f4' }}>{uploadState.gofileUrl}</a>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+          <input
+            type="text"
+            className="input-field"
+            placeholder="Link Tải Game (link4m / gofile / drive...)"
+            value={newGame.downloadUrl}
+            onChange={e => setNewGame({...newGame, downloadUrl: e.target.value})}
+            style={{ flex: 1, margin: 0 }}
+            required
+          />
+          <button
+            type="button"
+            onClick={handleShortenCurrentDownloadUrl}
+            disabled={['uploading', 'shortening', 'publishing'].includes(uploadState.status)}
+            className="btn"
+            title="Rút gọn link đang có trong ô bằng Link4M"
+            style={{ padding: '0.55rem 0.9rem', fontSize: '0.8rem', background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)', color: 'var(--color-text-light)', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', whiteSpace: 'nowrap' }}
+          >
+            <Link2 size={14} /> Rút gọn Link4M
+          </button>
+        </div>
         
         {/* Nhật ký cập nhật Game mới (Tùy chọn) */}
         <div style={{ padding: '1rem', border: '1px solid var(--color-border)', borderRadius: '8px', backgroundColor: 'rgba(255,255,255,0.01)', display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
