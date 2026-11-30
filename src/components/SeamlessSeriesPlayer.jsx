@@ -101,8 +101,9 @@ export default function SeamlessSeriesPlayer({
   const [hasErrorA, setHasErrorA] = useState(false);
   const [hasErrorB, setHasErrorB] = useState(false);
 
-  // Reload key for iframes
+  // Reload key for iframes & manual direct stream retry
   const [reloadKey, setReloadKey] = useState(0);
+  const lastHandledReloadKeyRef = useRef(0);
 
   // Safety Timeout: Tự động tắt loading spinner sau tối đa 4s để không bao giờ bị kẹt spinner
   useEffect(() => {
@@ -179,6 +180,13 @@ export default function SeamlessSeriesPlayer({
     if (!forceReload && loadedSlotSourceRef.current[slotName] === src && (hlsRefObj.current || videoEl.src === src)) {
       setIsLoading(false);
       if (autoPlay) {
+        // Reset finished stream back to start so revisiting an ended episode never freezes at the last frame
+        if (
+          videoEl.ended ||
+          (Number.isFinite(videoEl.duration) && videoEl.duration > 0 && videoEl.currentTime >= videoEl.duration - 1)
+        ) {
+          videoEl.currentTime = 0;
+        }
         videoEl.play().catch(() => {});
       }
       return;
@@ -268,16 +276,29 @@ export default function SeamlessSeriesPlayer({
 
   // Keep track of when stream needs initialization on episode change
   useEffect(() => {
+    preloadedEpRef.current = null;
     if (!hasStarted) return;
+
+    const isManualReload = reloadKey !== lastHandledReloadKeyRef.current;
+    if (isManualReload) {
+      lastHandledReloadKeyRef.current = reloadKey;
+    }
+
     if (activeSlot === 'A') {
+      if (videoRefB.current && !videoRefB.current.paused) {
+        videoRefB.current.pause();
+      }
       const epA = episodes[currentEpisodeIndex];
       if (epA && isDirect(epA)) {
-        initStream('A', videoRefA.current, hlsRefA, epA.videoUrl, true, setIsLoadingA, setHasErrorA, reloadKey > 0);
+        initStream('A', videoRefA.current, hlsRefA, epA.videoUrl, true, setIsLoadingA, setHasErrorA, isManualReload);
       }
     } else {
+      if (videoRefA.current && !videoRefA.current.paused) {
+        videoRefA.current.pause();
+      }
       const epB = episodes[currentEpisodeIndex];
       if (epB && isDirect(epB)) {
-        initStream('B', videoRefB.current, hlsRefB, epB.videoUrl, true, setIsLoadingB, setHasErrorB, reloadKey > 0);
+        initStream('B', videoRefB.current, hlsRefB, epB.videoUrl, true, setIsLoadingB, setHasErrorB, isManualReload);
       }
     }
   }, [currentEpisodeIndex, activeSlot, episodes, initStream, hasStarted, reloadKey]);
@@ -637,21 +658,38 @@ export default function SeamlessSeriesPlayer({
             <ChevronRight size={16} />
           </button>
 
-          {/* Toggle Continuous Gapless Autoplay */}
-          <button
-            type="button"
-            onClick={() => setAutoContinuousPlay(!autoContinuousPlay)}
-            className="video-action-btn"
-            style={{
-              borderColor: autoContinuousPlay ? '#00d2d3' : 'rgba(255,255,255,0.15)',
-              backgroundColor: autoContinuousPlay ? 'rgba(0, 210, 211, 0.12)' : 'transparent',
-              color: autoContinuousPlay ? '#00d2d3' : 'var(--color-text-muted)'
-            }}
-            title="Tự động nối tiếp tập tiếp theo không ngắt quãng (Double-Buffering)"
-          >
-            <Radio size={14} style={{ animation: autoContinuousPlay ? 'pulse 2s infinite' : 'none' }} />
-            <span>Chạy liên tục: {autoContinuousPlay ? 'BẬT' : 'TẮT'}</span>
-          </button>
+          {/* Toggle Continuous Gapless Autoplay (only supported on direct streams) */}
+          {isDirect(currentEpisode) ? (
+            <button
+              type="button"
+              onClick={() => setAutoContinuousPlay(!autoContinuousPlay)}
+              className="video-action-btn"
+              style={{
+                borderColor: autoContinuousPlay ? '#00d2d3' : 'rgba(255,255,255,0.15)',
+                backgroundColor: autoContinuousPlay ? 'rgba(0, 210, 211, 0.12)' : 'transparent',
+                color: autoContinuousPlay ? '#00d2d3' : 'var(--color-text-muted)'
+              }}
+              title="Tự động nối tiếp tập tiếp theo không ngắt quãng (Double-Buffering)"
+            >
+              <Radio size={14} style={{ animation: autoContinuousPlay ? 'pulse 2s infinite' : 'none' }} />
+              <span>Chạy liên tục: {autoContinuousPlay ? 'BẬT' : 'TẮT'}</span>
+            </button>
+          ) : (
+            <span
+              className="video-action-btn"
+              style={{
+                borderColor: 'rgba(255,255,255,0.1)',
+                backgroundColor: 'rgba(255,255,255,0.03)',
+                color: 'var(--color-text-muted)',
+                cursor: 'default',
+                fontSize: '0.78rem'
+              }}
+              title="Nguồn Embed (iframe) chưa hỗ trợ tự chuyển tập, vui lòng bấm Tập tiếp khi xem xong"
+            >
+              <Radio size={13} />
+              <span>Chuyển tập thủ công (Embed)</span>
+            </span>
+          )}
         </div>
 
         {/* Right: Server, Reload & Fullscreen */}
