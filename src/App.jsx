@@ -289,11 +289,13 @@ function AppContent({ user, authLoading }) {
         {!isMangaReaderRoute && (
           <aside className="sidebar">
             <ChatBox />
-            <div style={{ marginTop: '1.5rem' }}>
-              <Suspense fallback={null}>
-                <VideoAdBanner config={ADS_CONFIG.sidebar_video} />
-              </Suspense>
-            </div>
+            {ADS_CONFIG.sidebar_video?.enabled && (
+              <div style={{ marginTop: '1.5rem' }}>
+                <Suspense fallback={null}>
+                  <VideoAdBanner config={ADS_CONFIG.sidebar_video} />
+                </Suspense>
+              </div>
+            )}
             <div style={{ marginTop: '1.5rem' }}>
               <AdBanner config={ADS_CONFIG.sidebar} />
             </div>

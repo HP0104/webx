@@ -82,46 +82,6 @@ async function detectAdBlocker() {
     return true;
   }
 
-  // ── Check 2: AdSense element check (catches Cốc Cốc built-in ad blocker) ──
-  // Cốc Cốc's built-in adblocker specifically targets .adsbygoogle elements
-  const checkAdSenseElement = new Promise((resolve) => {
-    const ins = document.createElement('ins');
-    ins.className = 'adsbygoogle';
-    ins.setAttribute('data-ad-client', 'ca-pub-1234567890123456');
-    ins.setAttribute('data-ad-slot', '1234567890');
-    ins.setAttribute('style',
-      'display: block !important; width: 300px !important; height: 250px !important; ' +
-      'position: absolute !important; top: -9999px !important; left: -9999px !important; ' +
-      'visibility: visible !important; opacity: 1 !important; overflow: hidden !important;'
-    );
-    ins.textContent = '\u00A0';
-
-    document.body.appendChild(ins);
-
-    setTimeout(() => {
-      let isBlocked;
-      if (document.body.contains(ins)) {
-        const style = window.getComputedStyle(ins);
-        isBlocked =
-          style.display === 'none' ||
-          style.visibility === 'hidden' ||
-          style.opacity === '0' ||
-          ins.offsetHeight === 0 ||
-          ins.offsetWidth === 0;
-        ins.remove();
-      } else {
-        isBlocked = true;
-      }
-      resolve(isBlocked);
-    }, 300);
-  });
-
-  const adsenseBlocked = await checkAdSenseElement;
-  if (adsenseBlocked) {
-    console.warn('[AdBlock] Blocked by Check 2 (Cốc Cốc AdSense filter)');
-    return true;
-  }
-
   // ── Check 3: Fetch Check (catches network-level blockers like Brave Shields) ──
   // Chỉ test ExoClick URL vì site dùng ExoClick, KHÔNG dùng Google AdSense
   const fetchBlocked = await (async () => {

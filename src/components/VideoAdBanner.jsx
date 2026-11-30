@@ -1,17 +1,17 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNetworkQuality } from '../utils/networkUtils';
-import { Wifi, SignalLow } from 'lucide-react';
+import { Wifi } from 'lucide-react';
 
 /**
- * Component Quảng cáo Video Outstream (In-Page Video) dưới Khung Chat
- * Tích hợp ExoClick VAST 3.0, Fluid Player, phát liên tục khi mạng mạnh và tự động tắt khi mạng yếu.
+ * Component Quảng cáo Video Outstream (In-Page Video)
+ * Chỉ chạy khi config.enabled !== false và không tự động lặp VAST vô hạn.
  */
 export default function VideoAdBanner({ config }) {
   const networkStatus = useNetworkQuality();
   const videoPlayerRef = useRef(null);
   const fluidPlayerInstance = useRef(null);
-  const [adCycle, setAdCycle] = useState(0);
   const [hasError, setHasError] = useState(false);
+  const [isCompleted, setIsCompleted] = useState(false);
   const [isDesktop, setIsDesktop] = useState(() => (
     typeof window !== 'undefined' && window.innerWidth > 1024
   ));
@@ -24,12 +24,10 @@ export default function VideoAdBanner({ config }) {
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  // 1. Kiểm tra điều kiện mạng & thiết bị:
-  // Nếu màn hình mobile/tablet (sidebar ẩn) hoặc mạng yếu / 3G / bật tiết kiệm dữ liệu -> KHÔNG tải và KHÔNG phát video
-  const shouldPlayVideo = networkStatus.canStreamVideo && isDesktop;
+  const isEnabled = config?.enabled !== false && Boolean(config?.vastUrl || config?.zoneId);
+  const shouldPlayVideo = isEnabled && networkStatus.canStreamVideo && isDesktop && !isCompleted;
 
   useEffect(() => {
-    // Nếu mạng không đủ mạnh hoặc không có config VAST thì dọn dẹp player
     if (!shouldPlayVideo) {
       if (fluidPlayerInstance.current) {
         try {
@@ -45,19 +43,14 @@ export default function VideoAdBanner({ config }) {
     if (!videoPlayerRef.current) return;
 
     const videoEl = videoPlayerRef.current;
-    let timer = null;
     let isCancelled = false;
 
-    const handleEnded = () => {
-      if (isCancelled) return;
-      if (!timer) {
-        timer = setTimeout(() => {
-          setAdCycle((prev) => prev + 1);
-        }, 45000);
+    const finishPlayback = () => {
+      if (!isCancelled) {
+        setIsCompleted(true);
       }
     };
 
-    // Hủy instance cũ trước khi tạo mới
     if (fluidPlayerInstance.current) {
       try {
         fluidPlayerInstance.current.destroy();
@@ -76,8 +69,8 @@ export default function VideoAdBanner({ config }) {
 
         if (isCancelled || !videoPlayerRef.current) return;
 
-        const vastUrl = config?.vastUrl || `https://s.magsrv.com/v1/vast.php?idz=${config?.zoneId || '6022002'}`;
-        
+        const vastUrl = config?.vastUrl || `https://s.magsrv.com/v1/vast.php?idz=${config?.zoneId}`;
+
         fluidPlayerInstance.current = fluidPlayer(videoPlayerRef.current, {
           layoutControls: {
             controlsBarText: 'Video tài trợ',
@@ -86,7 +79,7 @@ export default function VideoAdBanner({ config }) {
             playButtonShowing: true,
             fillToContainer: true,
             autoPlay: true,
-            mute: true, // BẮT BUỘC: Mặc định tắt tiếng để không phiền người xem
+            mute: true,
             keyboardControl: false,
           },
           vastOptions: {
@@ -98,35 +91,16 @@ export default function VideoAdBanner({ config }) {
               },
             ],
             vastAdvanced: {
-              // Khi video quảng cáo chạy xong -> giãn cách 45s trước khi phát video mới để bảo vệ chỉ số CPM
-              vastVideoEndedCallback: () => {
-                if (isCancelled) return;
-                timer = setTimeout(() => {
-                  setAdCycle((prev) => prev + 1);
-                }, 45000);
-              },
-              // Khi user skip quảng cáo -> chờ 45s mới đổi quảng cáo tiếp theo
-              vastVideoSkippedCallback: () => {
-                if (isCancelled) return;
-                timer = setTimeout(() => {
-                  setAdCycle((prev) => prev + 1);
-                }, 45000);
-              },
-              // Khi tạm thời hết quảng cáo từ mạng ad -> thử lại sau 30 giây
-              noVastVideoCallback: () => {
-                if (isCancelled) return;
-                timer = setTimeout(() => {
-                  setAdCycle((prev) => prev + 1);
-                }, 30000);
-              },
+              vastVideoEndedCallback: finishPlayback,
+              vastVideoSkippedCallback: finishPlayback,
+              noVastVideoCallback: finishPlayback,
             },
           },
         });
 
-        // Lắng nghe sự kiện ended trên thẻ video làm lớp bảo vệ dự phòng
-        videoEl?.addEventListener('ended', handleEnded);
+        videoEl?.addEventListener('ended', finishPlayback);
 
-        setHasError(prev => prev ? false : prev);
+        setHasError((prev) => (prev ? false : prev));
       } catch (err) {
         console.warn('Không thể khởi tạo Fluid Player cho Video Ad:', err);
         setHasError(true);
@@ -137,8 +111,7 @@ export default function VideoAdBanner({ config }) {
 
     return () => {
       isCancelled = true;
-      if (timer) clearTimeout(timer);
-      videoEl?.removeEventListener('ended', handleEnded);
+      videoEl?.removeEventListener('ended', finishPlayback);
       if (fluidPlayerInstance.current) {
         try {
           fluidPlayerInstance.current.destroy();
@@ -148,38 +121,9 @@ export default function VideoAdBanner({ config }) {
         fluidPlayerInstance.current = null;
       }
     };
-  }, [shouldPlayVideo, adCycle, config?.vastUrl, config?.zoneId]);
+  }, [shouldPlayVideo, config?.vastUrl, config?.zoneId]);
 
-  // Nếu màn hình nhỏ -> ẩn hoàn toàn mà không báo nhầm về kết nối mạng
-  if (!isDesktop) {
-    return null;
-  }
-
-  // Nếu mạng yếu hoặc đang bật tiết kiệm dữ liệu -> Ẩn khung video ad
-  // để nhường toàn bộ băng thông cho phim/truyện và để banner ảnh phía dưới hoạt động
-  if (!networkStatus.canStreamVideo) {
-    return (
-      <div
-        style={{
-          width: '100%',
-          padding: '0.6rem 0.8rem',
-          borderRadius: '10px',
-          backgroundColor: 'rgba(255, 255, 255, 0.02)',
-          border: '1px dashed rgba(255, 255, 255, 0.1)',
-          display: 'flex',
-          alignItems: 'center',
-          gap: '0.5rem',
-          fontSize: '0.75rem',
-          color: 'var(--color-text-muted)',
-        }}
-      >
-        <SignalLow size={14} style={{ color: '#ebac26', flexShrink: 0 }} />
-        <span>Tạm ẩn video quảng cáo do kết nối mạng di động/yếu</span>
-      </div>
-    );
-  }
-
-  if (hasError) {
+  if (!isEnabled || !isDesktop || !networkStatus.canStreamVideo || hasError || isCompleted) {
     return null;
   }
 
@@ -224,7 +168,7 @@ export default function VideoAdBanner({ config }) {
           }}
         >
           <Wifi size={11} />
-          <span>Phát liên tục</span>
+          <span>Video tài trợ</span>
         </div>
 
         {/* Nhãn Tài trợ */}
@@ -245,7 +189,6 @@ export default function VideoAdBanner({ config }) {
 
       {/* Container video player */}
       <div
-        key={adCycle}
         style={{
           width: '100%',
           aspectRatio: config?.aspectRatio || '16/9',

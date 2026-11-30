@@ -66,8 +66,10 @@ export const ADS_CONFIG = {
     altText: 'Quảng cáo tài trợ trước video',
   },
 
-  // Vị trí Sidebar Video: Ngay dưới chatbox (Outstream VAST Video Player)
+  // Vị trí Sidebar Video: Tắt VAST In-Stream trên trang không có video thật để tránh bị ExoClick đánh dấu trang rác
+  // (Khi nào tạo Outstream Video zone riêng trên ExoClick thì thay vastUrl/zoneId và bật enabled: true)
   sidebar_video: {
+    enabled: false,
     provider: 'vast',
     zoneId: '6022002',
     vastUrl: 'https://s.magsrv.com/v1/vast.php?idz=6022002',
@@ -77,8 +79,9 @@ export const ADS_CONFIG = {
     altText: 'Video quảng cáo tài trợ',
   },
 
-  // Vị trí Đầu trang đọc truyện: In-stream Video (VAST) phát liên tục
+  // Vị trí Đầu trang đọc truyện: Tắt VAST In-Stream lặp vô hạn vì trang đọc truyện không có video nội dung thật
   manga_reader_video: {
+    enabled: false,
     provider: 'vast',
     zoneId: '6040006',
     vastUrl: 'https://s.magsrv.com/v1/vast.php?idz=6040006',

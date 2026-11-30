@@ -352,15 +352,16 @@ function MangaReader() {
 
 
 
-      {/* Top Ads: In-stream Video (Phát liên tục) & Banner */}
+      {/* Top Ads: Banner ExoClick */}
       <div className="manga-reader-top-ads" style={{ maxWidth: '900px', margin: '1.2rem auto 0.5rem auto', padding: '0 0.5rem', width: '100%', boxSizing: 'border-box' }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', alignItems: 'center' }}>
-          {/* 1. Quảng cáo Video In-Stream (Phát liên tục) */}
-          <div style={{ width: '100%', maxWidth: '640px' }}>
-            <VideoAdBanner config={ADS_CONFIG.manga_reader_video || ADS_CONFIG.sidebar_video} />
-          </div>
+          {ADS_CONFIG.manga_reader_video?.enabled && (
+            <div style={{ width: '100%', maxWidth: '640px' }}>
+              <VideoAdBanner config={ADS_CONFIG.manga_reader_video || ADS_CONFIG.sidebar_video} />
+            </div>
+          )}
 
-          {/* 2. Quảng cáo Banner */}
+          {/* Quảng cáo Banner */}
           <div style={{ width: '100%', maxWidth: '728px' }}>
             <AdBanner key={`manga-banner-${chapterId}`} config={ADS_CONFIG.manga_reader_banner || ADS_CONFIG.slot1} />
           </div>
