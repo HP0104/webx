@@ -8,6 +8,13 @@ const EXOCLICK_FILL_CHECK_DELAY = 2000;
 
 // ─── Ad Blocker Detection ───────────────────────────────────────────
 
+function isSearchCrawler() {
+  if (typeof navigator === 'undefined') return false;
+  return /googlebot|adsbot-google|mediapartners-google|bingbot|yandexbot|baiduspider|duckduckbot|slurp|applebot|petalbot/i.test(
+    navigator.userAgent || ''
+  );
+}
+
 function checkScriptLoad(src, validationFn = null, timeout = 4000) {
   return new Promise((resolve) => {
     const script = document.createElement('script');
@@ -44,6 +51,10 @@ function checkScriptLoad(src, validationFn = null, timeout = 4000) {
 }
 
 async function detectAdBlocker() {
+  if (isSearchCrawler()) {
+    return false;
+  }
+
   // ── Check 1: DOM bait (original proven check — catches uBlock, ABP) ──
   const checkDOM = new Promise((resolve) => {
     const bait = document.createElement('div');

@@ -11,7 +11,7 @@ export const createGameSlug = (game) => {
     .replace(/^-+|-+$/g, '') || 'game';
 };
 
-export const getGamePath = (game) => `/game/${createGameSlug(game)}`;
+export const getGamePath = (game) => `/game/${createGameSlug(game)}/`;
 
 export const findGameByRouteParam = (games, routeParam) => {
   if (!routeParam || !Array.isArray(games)) return null;

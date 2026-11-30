@@ -64,7 +64,9 @@ function PageTitle({ games = [], videos = [], manga = [] }) {
   const location = useLocation();
 
   React.useEffect(() => {
-    const { pathname, search } = location;
+    const rawPathname = location.pathname || '/';
+    const pathname = rawPathname === '/' ? '/' : (rawPathname.replace(/\/+$/, '') || '/');
+    const { search } = location;
     const searchParams = new URLSearchParams(search);
     let pageTitle = 'WEB18P';
     let description = 'WEB18P - kho game Việt hóa, game PC và Android được cập nhật thường xuyên.';
@@ -267,6 +269,7 @@ function AppContent({ user, authLoading }) {
                 <Route path="/contact" element={<Contact />} />
                 <Route path="/privacy" element={<Privacy />} />
                 <Route path="/ai-search" element={<GameSearch />} />
+                <Route path="/videos" element={<Videos />} />
                 <Route path="/videos/:category" element={<Videos />} />
                 <Route path="/video/:videoId" element={<VideoDetail />} />
                 <Route path="/watch/:videoId" element={<VideoLegacyRedirect />} />

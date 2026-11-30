@@ -1094,17 +1094,17 @@ export default {
     <priority>1.0</priority>
   </url>
   <url>
-    <loc>https://web18p.xyz/about</loc>
+    <loc>https://web18p.xyz/about/</loc>
     <changefreq>monthly</changefreq>
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://web18p.xyz/contact</loc>
+    <loc>https://web18p.xyz/contact/</loc>
     <changefreq>monthly</changefreq>
     <priority>0.7</priority>
   </url>
   <url>
-    <loc>https://web18p.xyz/privacy</loc>
+    <loc>https://web18p.xyz/privacy/</loc>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
   </url>

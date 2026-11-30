@@ -235,6 +235,158 @@ function resolveVideoThumbnail(video) {
   return thumb;
 }
 
+function formatIsoDate(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toISOString().slice(0, 10);
+}
+
+function renderLinkList(heading, items) {
+  if (!items || items.length === 0) return '';
+  return `
+      <section style="margin-top: 1.5rem;">
+        <h2 style="font-size: 1.2rem; margin-bottom: 0.75rem;">${escapeHtml(heading)}</h2>
+        <ul style="line-height: 1.8; padding-left: 1.25rem;">
+          ${items
+            .map(
+              (item) =>
+                `<li><a href="${escapeHtml(item.href)}">${escapeHtml(item.label)}</a>${item.note ? ` — ${escapeHtml(item.note)}` : ''}</li>`
+            )
+            .join('\n          ')}
+        </ul>
+      </section>`;
+}
+
+function buildSemanticRootHtml(route, meta, { gameEntries, videoEntries, mangaEntries }) {
+  const pageTitle = escapeHtml(meta.title);
+  const shortDesc = escapeHtml(meta.description);
+  const fullDesc = escapeHtml(cleanDescription(meta.data?.description, 1500) || meta.description);
+  const imageTag =
+    meta.image && !meta.image.endsWith('.svg')
+      ? `<img src="${escapeHtml(meta.image)}" alt="${pageTitle}" style="max-width:100%;height:auto;border-radius:8px;margin-bottom:1rem;" />`
+      : '';
+
+  const navHtml = `
+    <header style="padding: 1.5rem 2rem; border-bottom: 1px solid #222;">
+      <p style="font-weight: 700; margin: 0 0 0.5rem 0;"><a href="/">WEB18P - Kho Game Việt Hóa, Phim Bộ &amp; Truyện Tranh Online</a></p>
+      <nav aria-label="Điều hướng chính">
+        <a href="/games/">Kho Game Việt Hóa</a> |
+        <a href="/videos/all/">Phim &amp; Video HD</a> |
+        <a href="/manga/">Truyện Tranh Online</a> |
+        <a href="/about/">Về Chúng Tôi</a> |
+        <a href="/contact/">Liên Hệ &amp; Hỗ Trợ</a> |
+        <a href="/privacy/">Chính Sách Riêng Tư</a> |
+        <a href="/llms.txt">Agent Guide</a>
+      </nav>
+    </header>`;
+
+  const footerHtml = `
+    <footer style="padding: 1.5rem 2rem; border-top: 1px solid #222; text-align: center;">
+      <p>&copy; 2026 WEB18P (web18p.xyz). Liên hệ hỗ trợ &amp; DMCA: <a href="/contact/">contact@web18p.xyz</a> | <a href="/llms.txt">llms.txt</a></p>
+    </footer>`;
+
+  let mainBody = '';
+
+  if (meta.type === 'game' && meta.data) {
+    const g = meta.data;
+    const details = [
+      g.category ? `Thể loại: ${g.category}` : '',
+      g.platform ? `Nền tảng: ${g.platform}` : '',
+      g.version ? `Phiên bản: ${g.version}` : '',
+      g.translator || g.author ? `Nhóm dịch / Tác giả: ${g.translator || g.author}` : '',
+    ].filter(Boolean);
+    const androidInfo = g.androidGuide ? `<p style="margin-top: 0.75rem;"><strong>Hướng dẫn Android:</strong> ${escapeHtml(cleanDescription(g.androidGuide, 600))}</p>` : '';
+    const otherGames = gameEntries.filter((x) => x.route !== route).slice(0, 8);
+    mainBody = `
+        <h1 style="font-size:1.8rem;margin-bottom:1rem;">${escapeHtml(g.title || meta.title)}</h1>
+        ${imageTag}
+        ${details.length ? `<p style="color:#9ca3af;">${escapeHtml(details.join(' | '))}</p>` : ''}
+        <p style="font-size:1.05rem;line-height:1.7;color:#d1d5db;">${fullDesc}</p>
+        ${androidInfo}
+        ${renderLinkList('Game Việt Hóa Khác Trên WEB18P', otherGames)}`;
+  } else if (meta.type === 'video' && meta.data) {
+    const v = meta.data;
+    const epList = Array.isArray(v.episodes) ? v.episodes : [];
+    const catSlug = (v.category || 'all').toLowerCase();
+    const catPath = `/videos/${encodeURIComponent(catSlug)}/`;
+    const epSection =
+      v.isSeries && epList.length > 0
+        ? `<section style="margin-top: 1.25rem;"><h2>Danh sách tập (${epList.length} tập)</h2><ul>${epList
+            .slice(0, 50)
+            .map((ep, idx) => `<li>${escapeHtml(ep?.title || `Tập ${ep?.episodeNumber || idx + 1}`)}</li>`)
+            .join('')}</ul></section>`
+        : '';
+    const sameCatVideos = videoEntries.filter((x) => x.route !== route && (x.category || '').toLowerCase() === catSlug);
+    const fallbackVideos = videoEntries.filter((x) => x.route !== route);
+    const relatedVideos = (sameCatVideos.length > 0 ? sameCatVideos : fallbackVideos).slice(0, 8);
+    mainBody = `
+        <h1 style="font-size:1.8rem;margin-bottom:1rem;">${escapeHtml(v.title || meta.title)}</h1>
+        ${imageTag}
+        <p style="color:#9ca3af;">Danh mục: <a href="${escapeHtml(catPath)}">${escapeHtml((v.category || 'all').toUpperCase())}</a>${v.isSeries ? ` | Phim bộ (${epList.length} tập)` : ''}</p>
+        <p style="font-size:1.05rem;line-height:1.7;color:#d1d5db;">${fullDesc}</p>
+        ${epSection}
+        ${renderLinkList('Video & Phim Liên Quan', relatedVideos)}`;
+  } else if (meta.type === 'manga' && meta.data) {
+    const m = meta.data;
+    const chapters = Array.isArray(m.chapters) ? m.chapters : [];
+    const chapSection =
+      chapters.length > 0
+        ? `<section style="margin-top: 1.25rem;"><h2>Danh sách chương (${chapters.length} chương)</h2><ul>${chapters
+            .slice(0, 50)
+            .map((ch, idx) => `<li>${escapeHtml(ch?.title || `Chương ${ch?.number || idx + 1}`)}</li>`)
+            .join('')}</ul></section>`
+        : '';
+    const relatedManga = mangaEntries.filter((x) => x.route !== route).slice(0, 8);
+    mainBody = `
+        <h1 style="font-size:1.8rem;margin-bottom:1rem;">${escapeHtml(m.title || meta.title)}</h1>
+        ${imageTag}
+        ${m.author ? `<p style="color:#9ca3af;">Tác giả: ${escapeHtml(m.author)}</p>` : ''}
+        <p style="font-size:1.05rem;line-height:1.7;color:#d1d5db;">${fullDesc}</p>
+        ${chapSection}
+        ${renderLinkList('Truyện Tranh Khác', relatedManga)}`;
+  } else if (route === '/') {
+    mainBody = `
+        <h1 style="font-size:1.8rem;margin-bottom:1rem;">WEB18P - Kho Game Việt Hóa, Phim Bộ &amp; Truyện Tranh Online</h1>
+        <p style="font-size:1.05rem;line-height:1.7;color:#d1d5db;">${shortDesc}</p>
+        ${renderLinkList(`Kho Game Việt Hóa (${gameEntries.length})`, gameEntries)}
+        ${renderLinkList(`Kho Truyện Tranh (${mangaEntries.length})`, mangaEntries)}
+        ${renderLinkList(`Phim &amp; Video Mới Cập Nhật (${videoEntries.length})`, videoEntries)}`;
+  } else if (route === '/games' || route.startsWith('/category/')) {
+    mainBody = `
+        <h1 style="font-size:1.8rem;margin-bottom:1rem;">${pageTitle}</h1>
+        <p style="font-size:1.05rem;line-height:1.7;color:#d1d5db;">${shortDesc}</p>
+        ${renderLinkList(`Danh sách Game (${gameEntries.length})`, gameEntries)}`;
+  } else if (route === '/videos' || route.startsWith('/videos/')) {
+    const catKey = route === '/videos' || route === '/videos/all' ? '' : route.replace('/videos/', '').toLowerCase();
+    const filtered = catKey ? videoEntries.filter((v) => (v.category || '').toLowerCase() === catKey) : videoEntries;
+    const listToShow = filtered.length > 0 ? filtered : videoEntries;
+    mainBody = `
+        <h1 style="font-size:1.8rem;margin-bottom:1rem;">${pageTitle}</h1>
+        <p style="font-size:1.05rem;line-height:1.7;color:#d1d5db;">${shortDesc}</p>
+        ${renderLinkList(`Danh sách Video (${listToShow.length})`, listToShow)}`;
+  } else if (route === '/manga') {
+    mainBody = `
+        <h1 style="font-size:1.8rem;margin-bottom:1rem;">${pageTitle}</h1>
+        <p style="font-size:1.05rem;line-height:1.7;color:#d1d5db;">${shortDesc}</p>
+        ${renderLinkList(`Danh sách Truyện Tranh (${mangaEntries.length})`, mangaEntries)}`;
+  } else {
+    mainBody = `
+        <h1 style="font-size:1.8rem;margin-bottom:1rem;">${pageTitle}</h1>
+        ${imageTag}
+        <p style="font-size:1.05rem;line-height:1.7;color:#d1d5db;">${shortDesc}</p>`;
+  }
+
+  return `
+  <div id="root">
+    ${navHtml}
+    <main style="max-width:1200px;margin:0 auto;padding:1.5rem;color:#f3f4f6;font-family:system-ui,-apple-system,sans-serif;">
+      ${mainBody}
+    </main>
+    ${footerHtml}
+  </div>`;
+}
+
 async function run() {
   console.log('[SEO Generator] Starting SSG page generation...');
   const indexPath = path.join(distDir, 'index.html');
@@ -261,6 +413,10 @@ async function run() {
     };
   }
 
+  const gameEntries = [];
+  const videoEntries = [];
+  const mangaEntries = [];
+
   // Games
   for (const game of games) {
     const slug = createGameSlug(game);
@@ -273,6 +429,7 @@ async function run() {
       type: 'game',
       data: game
     };
+    gameEntries.push({ route, href: `${route}/`, label: game.title || slug, note: game.platform || '' });
   }
 
   // Videos
@@ -285,6 +442,13 @@ async function run() {
       type: 'video',
       data: video
     };
+    videoEntries.push({
+      route,
+      href: `${route}/`,
+      label: video.title || String(video.id),
+      category: video.category || 'all',
+      note: video.isSeries && Array.isArray(video.episodes) ? `${video.episodes.length} tập` : ''
+    });
   }
 
   // Manga
@@ -298,7 +462,10 @@ async function run() {
       type: 'manga',
       data: manga
     };
+    mangaEntries.push({ route, href: `${route}/`, label: manga.title || String(manga.id), note: manga.author || '' });
   }
+
+  const linkContext = { gameEntries, videoEntries, mangaEntries };
 
   const allRoutes = Object.keys(routeMeta);
   console.log(`[SEO Generator] Total routes to generate: ${allRoutes.length}`);
@@ -363,14 +530,11 @@ async function run() {
 
     // Semantic pre-rendered content for search crawlers inside #root
     // React createRoot will seamlessly clear this and mount the app when loaded.
-    const preRenderContent = `
-    <div id="root">
-      <main style="max-width:1200px;margin:0 auto;padding:1.5rem;color:#f3f4f6;font-family:system-ui,-apple-system,sans-serif;">
-        <h1 style="font-size:1.8rem;margin-bottom:1rem;">${escapedTitle}</h1>
-        ${escapedImage && !escapedImage.endsWith('.svg') ? `<img src="${escapedImage}" alt="${escapedTitle}" style="max-width:100%;height:auto;border-radius:8px;margin-bottom:1rem;" />` : ''}
-        <p style="font-size:1.1rem;line-height:1.6;color:#d1d5db;">${escapedDescription}</p>
-      </main>
-    </div>`;
+    const preRenderContent = buildSemanticRootHtml(route, meta, linkContext);
+    const rootBlockPattern = /<div id="root">[\s\S]*?<\/div>(?=\s*(?:<script|<\/body>))/;
+    if (!rootBlockPattern.test(indexHtml)) {
+      throw new Error('Could not find <div id="root">...</div> placeholder in dist/index.html');
+    }
 
     let html = indexHtml
       .replace(/<title>[\s\S]*?<\/title>/, `<title>${escapedTitle}</title>`)
@@ -381,7 +545,7 @@ async function run() {
       .replace(/<meta\s+property="og:url"[\s\S]*?\/>/, `<meta property="og:url" content="${escapedCanonical}" />`)
       .replace(/<meta\s+name="twitter:title"[\s\S]*?\/>/, `<meta name="twitter:title" content="${escapedTitle}" />`)
       .replace(/<meta\s+name="twitter:description"[\s\S]*?\/>/, `<meta name="twitter:description" content="${escapedDescription}" />`)
-      .replace(/<div id="root"><\/div>/, preRenderContent);
+      .replace(rootBlockPattern, preRenderContent);
 
     // If og:type is video
     if (meta.type === 'video') {
@@ -462,9 +626,15 @@ ${allRoutes.map(route => {
     changefreq = 'weekly';
   }
 
+  const itemDate = formatIsoDate(routeMeta[route]?.data?.updatedAt || routeMeta[route]?.data?.createdAt);
+  const lastModTag = itemDate
+    ? `\n    <lastmod>${itemDate}</lastmod>`
+    : (route === '/' || route === '/games' || route === '/videos/all' || route === '/manga'
+        ? `\n    <lastmod>${today}</lastmod>`
+        : '');
+
   return `  <url>
-    <loc>${loc}</loc>
-    <lastmod>${today}</lastmod>
+    <loc>${loc}</loc>${lastModTag}
     <changefreq>${changefreq}</changefreq>
     <priority>${priority}</priority>
   </url>`;

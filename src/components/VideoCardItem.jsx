@@ -117,7 +117,7 @@ export default function VideoCardItem({ video }) {
 
   return (
     <Link
-      to={`/video/${video.id}`}
+      to={`/video/${video.id}/`}
       className="video-card"
       style={{ textDecoration: 'none' }}
       onMouseEnter={handleMouseEnter}
