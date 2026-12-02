@@ -1,3 +1,5 @@
+import { getStaffAuthHeaders } from './workerAuth';
+
 /**
  * Manga Utilities
  * - ImgBB upload API integration
@@ -642,11 +644,14 @@ export async function uploadToFreeImage(file, customName = '', shouldOptimize = 
     ? ['/api/upload-freeimage', 'https://web18p-deloy.takarvn.workers.dev/api/upload-freeimage']
     : ['https://web18p-deloy.takarvn.workers.dev/api/upload-freeimage', '/api/upload-freeimage'];
 
+  const authHeaders = await getStaffAuthHeaders();
   let lastError = null;
   for (const endpoint of endpoints) {
     try {
+      const isWorkerEndpoint = endpoint.includes('workers.dev');
       const response = await fetch(endpoint, {
         method: 'POST',
+        headers: isWorkerEndpoint ? authHeaders : undefined,
         body: formData
       });
 
@@ -783,12 +788,14 @@ export async function uploadToCatbox(file, customName = '', shouldOptimize = tru
     ? ['/api/upload-catbox', 'https://web18p-deloy.takarvn.workers.dev/api/upload-catbox']
     : ['https://web18p-deloy.takarvn.workers.dev/api/upload-catbox', '/api/upload-catbox'];
 
+  const authHeaders = await getStaffAuthHeaders();
   let lastError = null;
   for (const endpoint of endpoints) {
     try {
       // For localhost Vite proxy: send Catbox-native format (reqtype + fileToUpload)
       // For Worker proxy: send our format (source) - Worker converts it
       const isDirectCatbox = endpoint.startsWith('/api/upload-catbox');
+      const isWorkerEndpoint = endpoint.includes('workers.dev');
       const uploadForm = new FormData();
       if (isDirectCatbox) {
         uploadForm.append('reqtype', 'fileupload');
@@ -799,6 +806,7 @@ export async function uploadToCatbox(file, customName = '', shouldOptimize = tru
 
       const response = await fetch(endpoint, {
         method: 'POST',
+        headers: isWorkerEndpoint ? authHeaders : undefined,
         body: uploadForm
       });
 

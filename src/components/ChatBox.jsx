@@ -3,6 +3,7 @@ import { Send, Smile, X, Plus } from 'lucide-react';
 import { db } from '../firebase';
 import { collection, query, orderBy, limit, where, getDocs, onSnapshot, addDoc, serverTimestamp, doc, runTransaction } from 'firebase/firestore';
 import { useAppContext } from '../App';
+import { isSafeStickerUrl } from '../utils/urlUtils';
 
 const STICKERS = [
   'https://fonts.gstatic.com/s/e/notoemoji/latest/1f600/512.gif',
@@ -190,7 +191,9 @@ function ChatBox() {
       const compressedDataUrl = await compressStickerImage(file, 128, 128, 0.82);
       setError(null);
 
-      // Deduct 1,000đ atomically in a Firestore transaction if charged
+      const stickerRef = doc(collection(db, 'stickers'));
+
+      // Deduct 1,000đ and create sticker atomically inside the same Firestore transaction
       if (isCharged) {
         const userRef = doc(db, 'users', currentUid);
         await runTransaction(db, async (tx) => {
@@ -201,16 +204,21 @@ function ChatBox() {
             throw new Error(`Số dư hiện tại (${serverBal.toLocaleString('vi-VN')}đ) không đủ 1.000đ!`);
           }
           tx.update(userRef, { balance: serverBal - 1000 });
+          tx.set(stickerRef, {
+            url: compressedDataUrl,
+            createdAt: serverTimestamp(),
+            addedBy: user.username,
+            userId: currentUid
+          });
+        });
+      } else {
+        await addDoc(collection(db, 'stickers'), {
+          url: compressedDataUrl,
+          createdAt: serverTimestamp(),
+          addedBy: user.username,
+          userId: currentUid
         });
       }
-
-      // Add to stickers collection
-      await addDoc(collection(db, 'stickers'), {
-        url: compressedDataUrl,
-        createdAt: serverTimestamp(),
-        addedBy: user.username,
-        userId: currentUid
-      });
 
       if (isCharged) {
         alert("Đã thanh toán 1.000đ và thêm sticker thành công!");
@@ -249,7 +257,7 @@ function ChatBox() {
               </span>
             </div>
             <div className="chat-msg-text" style={msg.type === 'sticker' ? { background: 'transparent', padding: 0 } : {}}>
-              {msg.type === 'sticker' ? (
+              {msg.type === 'sticker' && isSafeStickerUrl(msg.text) ? (
                 <img src={msg.text} alt="sticker" className="chat-sticker-msg" />
               ) : (
                 msg.text

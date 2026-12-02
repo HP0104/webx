@@ -3,6 +3,7 @@ import { db } from '../../firebase';
 import { collection, query, orderBy, where, onSnapshot, doc, updateDoc, deleteDoc, getDocs, writeBatch } from 'firebase/firestore';
 import { Gamepad2, Film, User, CheckCircle, Trash2, Clock, Filter } from 'lucide-react';
 import { groupChatReportsFromDocs } from '../../utils/adminListUtils';
+import { getSafeHttpUrl } from '../../utils/urlUtils';
 
 function ErrorReportManager() {
   const [errorReports, setErrorReports] = useState([]);
@@ -200,22 +201,29 @@ function ErrorReportManager() {
                 </div>
 
                 <div className="error-report-card-body">
-                  {report.image && (
-                    <img
-                      src={report.image}
-                      alt="Ảnh báo lỗi"
-                      style={{
-                        maxWidth: '100%',
-                        maxHeight: '200px',
-                        borderRadius: '6px',
-                        marginBottom: '0.5rem',
-                        border: '1px solid var(--color-border)',
-                        cursor: 'pointer',
-                        display: 'block'
-                      }}
-                      onClick={() => window.open(report.image, '_blank')}
-                    />
-                  )}
+                  {report.image && (() => {
+                    const safeImgUrl = getSafeHttpUrl(report.image) || (/^data:image\/(?:webp|png|jpeg|jpg|gif);base64,[A-Za-z0-9+/=]+$/i.test(String(report.image)) ? report.image : '');
+                    if (!safeImgUrl) return null;
+                    const canOpenTab = Boolean(getSafeHttpUrl(safeImgUrl));
+                    return (
+                      <img
+                        src={safeImgUrl}
+                        alt="Ảnh báo lỗi"
+                        style={{
+                          maxWidth: '100%',
+                          maxHeight: '200px',
+                          borderRadius: '6px',
+                          marginBottom: '0.5rem',
+                          border: '1px solid var(--color-border)',
+                          cursor: canOpenTab ? 'pointer' : 'default',
+                          display: 'block'
+                        }}
+                        onClick={() => {
+                          if (canOpenTab) window.open(safeImgUrl, '_blank', 'noopener,noreferrer');
+                        }}
+                      />
+                    );
+                  })()}
                   <p className="error-report-card-message">
                     {report.message || <span style={{ color: 'var(--color-text-muted)', fontStyle: 'italic' }}>(Chỉ có ảnh đính kèm)</span>}
                   </p>

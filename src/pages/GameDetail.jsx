@@ -4,7 +4,8 @@ import { Download, ArrowLeft, Monitor, Smartphone, History, Calendar } from 'luc
 import { useAppContext } from '../App';
 import { db } from '../firebase';
 import { doc, updateDoc, increment } from 'firebase/firestore';
-import { findGameByRouteParam, getGamePath } from '../utils/gameRoutes';
+import { findGameByRouteParam, getGamePath, createGameSlug } from '../utils/gameRoutes';
+import { getSafeHttpUrl } from '../utils/urlUtils';
 import ErrorReportButton from '../components/ErrorReportButton';
 
 function GameDetail() {
@@ -15,7 +16,7 @@ function GameDetail() {
   const game = findGameByRouteParam(games, gameSlug);
 
   useEffect(() => {
-    if (!game || gameSlug === getGamePath(game).split('/').pop()) return;
+    if (!game || gameSlug === createGameSlug(game)) return;
     navigate(getGamePath(game), { replace: true });
   }, [game, gameSlug, navigate]);
 
@@ -126,11 +127,15 @@ function GameDetail() {
                 Ảnh Minh Họa
               </h3>
               <div className="detail-screenshot-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '1rem' }}>
-                {game.screenshots && (Array.isArray(game.screenshots) ? game.screenshots : game.screenshots.split(',')).map((src, i) => (
-                  <div key={i} style={{ borderRadius: '8px', overflow: 'hidden', border: '1px solid var(--color-border)', transition: 'transform 0.3s ease' }} onMouseOver={e => e.currentTarget.style.transform = 'scale(1.02)'} onMouseOut={e => e.currentTarget.style.transform = 'scale(1)'}>
-                    <img src={src.trim()} alt={`screenshot-${i}`} style={{ width: '100%', aspectRatio: '16/9', objectFit: 'cover', cursor: 'pointer' }} onClick={() => window.open(src.trim(), '_blank')} />
-                  </div>
-                ))}
+                {game.screenshots && (Array.isArray(game.screenshots) ? game.screenshots : game.screenshots.split(',')).map((src, i) => {
+                  const safeSrc = getSafeHttpUrl(src);
+                  if (!safeSrc) return null;
+                  return (
+                    <div key={i} style={{ borderRadius: '8px', overflow: 'hidden', border: '1px solid var(--color-border)', transition: 'transform 0.3s ease' }} onMouseOver={e => e.currentTarget.style.transform = 'scale(1.02)'} onMouseOut={e => e.currentTarget.style.transform = 'scale(1)'}>
+                      <img src={safeSrc} alt={`screenshot-${i}`} style={{ width: '100%', aspectRatio: '16/9', objectFit: 'cover', cursor: 'pointer' }} onClick={() => window.open(safeSrc, '_blank', 'noopener,noreferrer')} />
+                    </div>
+                  );
+                })}
                 {!game.screenshots && (
                   <div style={{ color: 'var(--color-text-muted)', fontSize: '0.9rem', fontStyle: 'italic' }}>Chưa có ảnh minh họa cho trò chơi này.</div>
                 )}
@@ -278,22 +283,26 @@ function GameDetail() {
 
           <div className="detail-buy-panel" style={{ position: 'sticky', top: '100px', backgroundColor: 'var(--color-bg-secondary)', padding: '1.5rem', borderRadius: '12px', height: 'fit-content', border: '1px solid var(--color-border)' }}>
             <h2 style={{ color: 'var(--color-text-light)', marginBottom: '1.5rem', fontSize: '1.2rem' }}>Tải {game.title}</h2>
-
-            <a
-              href={game.downloadUrl || '#'}
-              target={game.downloadUrl ? "_blank" : "_self"}
-              rel="noreferrer"
-              className="btn btn-primary"
-              style={{ display: 'flex', width: '100%', justifyContent: 'center', padding: '1rem', borderRadius: '8px', opacity: game.downloadUrl ? 1 : 0.6 }}
-              onClick={(e) => {
-                if (!game.downloadUrl) {
-                  e.preventDefault();
-                  alert('Link tải game hiện chưa được cập nhật.');
-                }
-              }}
-            >
-              <Download size={20} /> Tải xuống ngay
-            </a>
+            {(() => {
+              const safeDownloadUrl = getSafeHttpUrl(game.downloadUrl);
+              return (
+                <a
+                  href={safeDownloadUrl || '#'}
+                  target={safeDownloadUrl ? "_blank" : "_self"}
+                  rel="noopener noreferrer"
+                  className="btn btn-primary"
+                  style={{ display: 'flex', width: '100%', justifyContent: 'center', padding: '1rem', borderRadius: '8px', opacity: safeDownloadUrl ? 1 : 0.6 }}
+                  onClick={(e) => {
+                    if (!safeDownloadUrl) {
+                      e.preventDefault();
+                      alert('Link tải game hiện chưa được cập nhật hoặc không hợp lệ.');
+                    }
+                  }}
+                >
+                  <Download size={20} /> Tải xuống ngay
+                </a>
+              );
+            })()}
 
             <div style={{ marginTop: '1rem', color: 'var(--color-text-light)', fontSize: '0.9rem', textAlign: 'center', lineHeight: 1.5 }}>
               Mật khẩu giải nén là: <strong>web18p.xyz</strong>

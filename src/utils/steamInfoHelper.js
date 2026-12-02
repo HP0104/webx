@@ -1,4 +1,5 @@
 import { searchGames, getActiveRawgKey } from '../services/gameInfo';
+import { getStaffAuthHeaders } from './workerAuth';
 
 const WORKER_BASE_URL = 'https://web18p-deloy.takarvn.workers.dev';
 
@@ -151,9 +152,14 @@ const fetchSteamJson = async ({ workerPath, directUrl, localProxyUrl }) => {
     }
   }
 
+  const authHeaders = await getStaffAuthHeaders();
   for (const url of candidates) {
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      const isWorkerRequest = url.startsWith(WORKER_BASE_URL);
+      const response = await fetch(url, {
+        headers: isWorkerRequest ? authHeaders : undefined,
+        signal: AbortSignal.timeout(8000)
+      });
       if (!response.ok) continue;
       const json = await response.json();
       if (json && !json.error) return json;
@@ -618,7 +624,9 @@ const getSteamInfoByAppId = async (appId, gameName) => {
 const getItchInfo = async ({ url = '', query = '' }) => {
   try {
     const param = url ? `url=${encodeURIComponent(url)}` : `q=${encodeURIComponent(query)}`;
+    const authHeaders = await getStaffAuthHeaders();
     const res = await fetch(`${WORKER_BASE_URL}/api/itch-meta?${param}`, {
+      headers: authHeaders,
       signal: AbortSignal.timeout(9000)
     });
     if (!res.ok) return null;

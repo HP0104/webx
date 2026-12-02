@@ -5,6 +5,7 @@ import { useAppContext } from '../App';
 import { updatePassword, updateEmail } from 'firebase/auth';
 import { auth } from '../firebase';
 import { getGamePath } from '../utils/gameRoutes';
+import { getSafeHttpUrl } from '../utils/urlUtils';
 import { formatOwnershipDate, getGameOwnership } from '../utils/ownership';
 
 function Profile() {
@@ -214,15 +215,18 @@ function Profile() {
                         </div>
                         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '0.45rem' }}>
                           {isActive ? (
+                            (() => {
+                              const safeDownloadUrl = getSafeHttpUrl(game.downloadUrl);
+                              return (
                             <>
                               <a 
-                                href={game.downloadUrl || '#'} 
-                                target={game.downloadUrl ? "_blank" : "_self"} 
-                                rel="noreferrer" 
+                                href={safeDownloadUrl || '#'} 
+                                target={safeDownloadUrl ? "_blank" : "_self"} 
+                                rel="noopener noreferrer" 
                                 className="btn btn-primary" 
-                                style={{ padding: '0.5rem 1rem', fontSize: '0.85rem' }}
+                                style={{ padding: '0.5rem 1rem', fontSize: '0.85rem', opacity: safeDownloadUrl ? 1 : 0.6 }}
                                 onClick={(e) => {
-                                  if (!game.downloadUrl) e.preventDefault();
+                                  if (!safeDownloadUrl) e.preventDefault();
                                 }}
                               >
                                 <Download size={16} /> Tải game
@@ -231,6 +235,8 @@ function Profile() {
                                 Mật khẩu giải nén: <strong style={{ color: 'var(--color-text-light)' }}>web18p.xyz</strong>
                               </span>
                             </>
+                              );
+                            })()
                           ) : (
                             <Link to={getGamePath(game)} className="btn btn-primary" style={{ padding: '0.5rem 1rem', fontSize: '0.85rem' }}>
                               <Download size={16} /> Xem &amp; Tải game

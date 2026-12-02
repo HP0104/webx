@@ -1,3 +1,5 @@
+import { getStaffAuthHeaders } from './workerAuth';
+
 const WORKER_SHORTEN_URL = 'https://web18p-deloy.takarvn.workers.dev/api/shorten-link4m';
 const GOFILE_UPLOAD_URL = 'https://upload.gofile.io/uploadfile';
 
@@ -164,12 +166,16 @@ export async function shortenUrlWithLink4m(targetUrl, { apiToken = '' } = {}) {
         }
       ];
 
+  const authHeaders = await getStaffAuthHeaders();
   let lastError = null;
   for (const endpoint of endpoints) {
     try {
+      const headers = endpoint.method === 'POST'
+        ? { 'Content-Type': 'application/json', ...authHeaders }
+        : authHeaders;
       const res = await fetch(endpoint.url, {
         method: endpoint.method,
-        headers: endpoint.method === 'POST' ? { 'Content-Type': 'application/json' } : undefined,
+        headers: Object.keys(headers).length ? headers : undefined,
         body: endpoint.body
       });
       const data = await res.json().catch(() => null);

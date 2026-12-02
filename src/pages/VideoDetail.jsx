@@ -3,6 +3,7 @@ import { useParams, Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useAppContext } from '../App';
 import { Play, Eye, Calendar, Tag, Film, ArrowLeft, ChevronRight, Download, Loader2, Maximize, Minimize, RotateCcw, Server, Smartphone, Layers } from 'lucide-react';
 import { toEmbedUrl, getVideoThumbnail as getVideoThumbnailFromUtils, getDownloadUrl, isDirectVideo, getAlternateEmbedUrl, isTrustedEmbedUrl } from '../utils/videoUtils';
+import { getSafeHttpUrl } from '../utils/urlUtils';
 import { getVideoCategoryBadgeLabel } from '../constants/videoCategories';
 import ErrorReportButton from '../components/ErrorReportButton';
 import { doc, updateDoc, increment, collection, query, where, onSnapshot, addDoc, serverTimestamp } from 'firebase/firestore';
@@ -381,7 +382,7 @@ function VideoDetailContent() {
     ? (currentEp?.videoUrl || video.videoUrl)
     : (video.videoUrl || video.streamtapeUrl);
   const embedUrl = getAlternateEmbedUrl(rawUrl, currentServer);
-  const downloadUrl = getDownloadUrl(rawUrl);
+  const downloadUrl = getSafeHttpUrl(getDownloadUrl(rawUrl));
   let thumbnail = (isSeries && currentEp?.thumbnail) || video.thumbnail || getVideoThumbnail(rawUrl);
   if (thumbnail && thumbnail.match(/_t\.(jpg|jpeg|png|webp)$/i)) {
     thumbnail = thumbnail.replace(/_t\.(jpg|jpeg|png|webp)$/i, '.$1');

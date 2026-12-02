@@ -37,8 +37,39 @@ function isOriginAllowed(request, env) {
   const origin = request.headers.get("Origin") || "";
   const uploadKey = request.headers.get("X-Upload-Key") || "";
   if (env?.UPLOAD_API_KEY && uploadKey === env.UPLOAD_API_KEY) return true;
-  if (!origin) return true;
-  return ALLOWED_ORIGINS.includes(origin);
+  return Boolean(origin && ALLOWED_ORIGINS.includes(origin));
+}
+
+async function verifyStaffRequest(request, env) {
+  const uploadKey = request.headers.get("X-Upload-Key") || "";
+  if (env?.UPLOAD_API_KEY && uploadKey === env.UPLOAD_API_KEY) {
+    return { ok: true, role: "upload_key" };
+  }
+  if (!env?.FIREBASE_PROJECT_ID || !env?.FIREBASE_CLIENT_EMAIL || !env?.FIREBASE_PRIVATE_KEY) {
+    return { ok: false, status: 503, error: "Firebase chưa được cấu hình đầy đủ trên Worker." };
+  }
+  const uid = await verifyFirebaseIdToken(request, env.FIREBASE_PROJECT_ID);
+  if (!uid) {
+    return { ok: false, status: 401, error: "Yêu cầu đăng nhập tài khoản Admin/Uploader hợp lệ." };
+  }
+  try {
+    const token = await getFirebaseAuthToken(env.FIREBASE_CLIENT_EMAIL, env.FIREBASE_PRIVATE_KEY);
+    const userUrl = `https://firestore.googleapis.com/v1/projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/users/${encodeURIComponent(uid)}`;
+    const userRes = await fetch(userUrl, {
+      headers: { "Authorization": `Bearer ${token}` }
+    });
+    if (!userRes.ok) {
+      return { ok: false, status: 403, error: "Không tìm thấy quyền tài khoản." };
+    }
+    const userDoc = await userRes.json();
+    const role = userDoc?.fields?.role?.stringValue || "user";
+    if (role !== "admin" && role !== "uploader") {
+      return { ok: false, status: 403, error: "Chỉ Admin hoặc Uploader mới được phép sử dụng API này." };
+    }
+    return { ok: true, uid, role };
+  } catch {
+    return { ok: false, status: 500, error: "Không thể xác minh quyền tài khoản." };
+  }
 }
 
 // --- Agent & Markdown Content Negotiation Templates ---
@@ -279,6 +310,14 @@ export default {
         });
       }
 
+      const staffAuth = await verifyStaffRequest(request, env);
+      if (!staffAuth.ok) {
+        return new Response(JSON.stringify({ status_code: staffAuth.status, error: { message: staffAuth.error } }), {
+          status: staffAuth.status,
+          headers: { ...uploadCorsHeaders, "Content-Type": "application/json" }
+        });
+      }
+
       if (request.method === "POST") {
         try {
           const formData = await request.formData();
@@ -335,6 +374,14 @@ export default {
       if (!isOriginAllowed(request, env)) {
         return new Response(JSON.stringify({ success: false, error: "Origin không được phép." }), {
           status: 403,
+          headers: { ...uploadCorsHeaders, "Content-Type": "application/json" }
+        });
+      }
+
+      const staffAuth = await verifyStaffRequest(request, env);
+      if (!staffAuth.ok) {
+        return new Response(JSON.stringify({ success: false, error: staffAuth.error }), {
+          status: staffAuth.status,
           headers: { ...uploadCorsHeaders, "Content-Type": "application/json" }
         });
       }
@@ -464,6 +511,14 @@ export default {
         });
       }
 
+      const staffAuth = await verifyStaffRequest(request, env);
+      if (!staffAuth.ok) {
+        return new Response(JSON.stringify({ status: "error", message: staffAuth.error }), {
+          status: staffAuth.status,
+          headers: { ...shortenCorsHeaders, "Content-Type": "application/json" }
+        });
+      }
+
       try {
         let targetUrl = url.searchParams.get("url") || "";
         let apiToken = url.searchParams.get("api") || url.searchParams.get("apiToken") || "";
@@ -533,6 +588,14 @@ export default {
         });
       }
 
+      const staffAuth = await verifyStaffRequest(request, env);
+      if (!staffAuth.ok) {
+        return new Response(JSON.stringify({ error: staffAuth.error }), {
+          status: staffAuth.status,
+          headers: { ...steamCors, "Content-Type": "application/json" }
+        });
+      }
+
       try {
         const target = (url.searchParams.get("target") || "").trim();
         let steamUrl = "";
@@ -591,6 +654,14 @@ export default {
       if (!isOriginAllowed(request, env)) {
         return new Response(JSON.stringify({ error: "Origin không được phép." }), {
           status: 403,
+          headers: { ...itchCors, "Content-Type": "application/json" }
+        });
+      }
+
+      const staffAuth = await verifyStaffRequest(request, env);
+      if (!staffAuth.ok) {
+        return new Response(JSON.stringify({ error: staffAuth.error }), {
+          status: staffAuth.status,
           headers: { ...itchCors, "Content-Type": "application/json" }
         });
       }
@@ -706,7 +777,7 @@ export default {
       try {
         const body = await request.json().catch(() => ({}));
         const username = String(body.username || "").trim();
-        if (!username || username.includes("@") || !env.FIREBASE_PROJECT_ID || !env.FIREBASE_CLIENT_EMAIL || !env.FIREBASE_PRIVATE_KEY) {
+        if (!/^[a-z0-9_.-]{2,40}$/i.test(username) || !env.FIREBASE_PROJECT_ID || !env.FIREBASE_CLIENT_EMAIL || !env.FIREBASE_PRIVATE_KEY) {
           return new Response(JSON.stringify({ success: false }), {
             status: 404,
             headers: { ...corsHeaders, "Content-Type": "application/json" }

@@ -3,6 +3,7 @@ import { db } from '../firebase';
 import { collection, addDoc, query, where, orderBy, onSnapshot, serverTimestamp } from 'firebase/firestore';
 import { useAppContext } from '../App';
 import { MessageSquare, Send, Bug, Image as ImageIcon } from 'lucide-react';
+import { getSafeHttpUrl } from '../utils/urlUtils';
 
 function Report() {
   const { user } = useAppContext();
@@ -223,25 +224,32 @@ function Report() {
                           gap: '0.5rem'
                         }}
                       >
-                        {msg.image && (
-                          <img 
-                            src={msg.image} 
-                            alt="Screenshot báo lỗi" 
-                            style={{ 
-                              maxWidth: '100%', 
-                              maxHeight: '280px', 
-                              borderRadius: '4px',
-                              cursor: 'pointer',
-                              display: 'block',
-                              border: '1px solid rgba(255, 255, 255, 0.1)',
-                              transition: 'opacity 0.2s'
-                            }} 
-                            onClick={() => window.open(msg.image, '_blank')}
-                            onMouseEnter={e => e.currentTarget.style.opacity = 0.85}
-                            onMouseLeave={e => e.currentTarget.style.opacity = 1}
-                            title="Bấm để xem ảnh phóng to trong tab mới"
-                          />
-                        )}
+                        {msg.image && (() => {
+                          const safeImgUrl = getSafeHttpUrl(msg.image) || (/^data:image\/(?:webp|png|jpeg|jpg|gif);base64,[A-Za-z0-9+/=]+$/i.test(String(msg.image)) ? msg.image : '');
+                          if (!safeImgUrl) return null;
+                          const canOpenTab = Boolean(getSafeHttpUrl(safeImgUrl));
+                          return (
+                            <img 
+                              src={safeImgUrl} 
+                              alt="Screenshot báo lỗi" 
+                              style={{ 
+                                maxWidth: '100%', 
+                                maxHeight: '280px', 
+                                borderRadius: '4px',
+                                cursor: canOpenTab ? 'pointer' : 'default',
+                                display: 'block',
+                                border: '1px solid rgba(255, 255, 255, 0.1)',
+                                transition: 'opacity 0.2s'
+                              }} 
+                              onClick={() => {
+                                if (canOpenTab) window.open(safeImgUrl, '_blank', 'noopener,noreferrer');
+                              }}
+                              onMouseEnter={e => e.currentTarget.style.opacity = 0.85}
+                              onMouseLeave={e => e.currentTarget.style.opacity = 1}
+                              title={canOpenTab ? "Bấm để xem ảnh phóng to trong tab mới" : undefined}
+                            />
+                          );
+                        })()}
                         {msg.text && <div>{msg.text}</div>}
                       </div>
                     </div>
