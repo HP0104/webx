@@ -379,11 +379,17 @@ function buildSemanticRootHtml(route, meta, { gameEntries, videoEntries, mangaEn
 
   return `
   <div id="root">
+    <div class="web18p-boot-splash" aria-hidden="true" style="position:fixed;inset:0;z-index:9999;background:#0a0a0c;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;font-family:system-ui,-apple-system,sans-serif;">
+      <div style="width:38px;height:38px;border:3px solid rgba(255,255,255,0.12);border-top-color:#00d2d3;border-radius:50%;animation:web18p-spin 0.8s linear infinite;"></div>
+      <span style="font-size:0.95rem;font-weight:700;letter-spacing:1.5px;color:#e2e8f0;">WEB18P</span>
+    </div>
+    <div class="web18p-seo-fallback" style="max-height:100vh;overflow:hidden;">
     ${navHtml}
     <main style="max-width:1200px;margin:0 auto;padding:1.5rem;color:#f3f4f6;font-family:system-ui,-apple-system,sans-serif;">
       ${mainBody}
     </main>
     ${footerHtml}
+    </div>
   </div>`;
 }
 
