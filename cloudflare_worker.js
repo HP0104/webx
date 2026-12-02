@@ -645,6 +645,313 @@ export default {
       }
     }
 
+    // Shared HTML entity & metadata extraction helpers for /api/itch-meta and /api/web-meta
+    const decodeHtmlEntities = (str = "") => String(str)
+      .replace(/&#(\d+);/g, (_, dec) => {
+        const code = Number(dec);
+        return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : _;
+      })
+      .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+        const code = parseInt(hex, 16);
+        return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : _;
+      })
+      .replace(/&amp;/gi, "&")
+      .replace(/&quot;/gi, "\"")
+      .replace(/&#39;|&apos;/gi, "'")
+      .replace(/&lt;/gi, "<")
+      .replace(/&gt;/gi, ">")
+      .replace(/&nbsp;/gi, " ")
+      .trim();
+
+    const extractMeta = (html, prop) => {
+      const regex = new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]+content=["']([^"']+)["']`, "i");
+      const revRegex = new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${prop}["']`, "i");
+      return decodeHtmlEntities((html.match(regex) || html.match(revRegex) || [])[1] || "");
+    };
+
+    const isSafePublicWebUrl = (rawUrl) => {
+      try {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+        if (parsed.username || parsed.password) return null;
+        if (parsed.port && parsed.port !== "80" && parsed.port !== "443") return null;
+        const host = parsed.hostname.toLowerCase();
+        if (!host || host === "localhost" || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".localhost") || host.endsWith(".arpa")) {
+          return null;
+        }
+        if (host.startsWith("[") || host.includes(":")) return null; // block raw IPv6 literals
+        const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+        if (ipv4) {
+          const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+          if (
+            a === 0 || a === 10 || a === 127 ||
+            (a === 169 && b === 254) ||
+            (a === 172 && b >= 16 && b <= 31) ||
+            (a === 192 && b === 168) ||
+            (a === 100 && b >= 64 && b <= 127) ||
+            a >= 224
+          ) {
+            return null;
+          }
+        }
+        return parsed;
+      } catch {
+        return null;
+      }
+    };
+
+    const fetchWithSafeRedirects = async (startUrl, extraHeaders = {}) => {
+      let currentUrl = startUrl;
+      for (let hop = 0; hop < 4; hop++) {
+        const safeUrl = isSafePublicWebUrl(currentUrl);
+        if (!safeUrl) throw new Error("URL không hợp lệ hoặc thuộc mạng nội bộ.");
+        const resp = await fetch(safeUrl.toString(), {
+          redirect: "manual",
+          headers: {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9,ja;q=0.8,zh-CN;q=0.7",
+            ...extraHeaders
+          }
+        });
+        if (resp.status >= 300 && resp.status < 400) {
+          const loc = resp.headers.get("location");
+          if (!loc) return { resp, finalUrl: safeUrl.toString() };
+          currentUrl = new URL(loc, safeUrl.toString()).toString();
+          continue;
+        }
+        return { resp, finalUrl: safeUrl.toString() };
+      }
+      throw new Error("Quá nhiều lượt chuyển hướng URL.");
+    };
+
+    const resolveAbsUrl = (raw, baseUrl) => {
+      try {
+        const val = decodeHtmlEntities(raw || "").trim();
+        if (!val || val.startsWith("data:") || val.startsWith("javascript:")) return "";
+        const resolved = new URL(val, baseUrl);
+        return (resolved.protocol === "https:" || resolved.protocol === "http:") ? resolved.toString() : "";
+      } catch {
+        return "";
+      }
+    };
+
+    const extractWebPageMetadata = (rawHtml, finalUrl) => {
+      const html = String(rawHtml || "").slice(0, 450_000);
+      const langMatch = html.match(/<html[^>]+lang=["']([^"']+)["']/i);
+      const lang = (langMatch?.[1] || "").trim();
+
+      // Parse JSON-LD blocks when available
+      let jsonLdNode = null;
+      for (const m of html.matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+        try {
+          const parsed = JSON.parse(m[1].trim());
+          const nodes = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.["@graph"]) ? parsed["@graph"] : [parsed]);
+          const picked = nodes.find((n) => n && (n.name || n.headline || n.description));
+          if (picked) {
+            jsonLdNode = picked;
+            break;
+          }
+        } catch {
+          // ignore malformed JSON-LD
+        }
+      }
+
+      const ogTitle = extractMeta(html, "og:title") || extractMeta(html, "twitter:title");
+      const h1Title = decodeHtmlEntities((html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1] || "").replace(/<[^>]+>/g, " "));
+      const docTitle = decodeHtmlEntities((html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || "").replace(/<[^>]+>/g, " "));
+      const title = ogTitle || cleanLdString(jsonLdNode?.name || jsonLdNode?.headline) || h1Title || docTitle;
+
+      function cleanLdString(v) {
+        if (!v) return "";
+        if (typeof v === "string") return decodeHtmlEntities(v);
+        if (typeof v === "object" && v.name) return decodeHtmlEntities(String(v.name));
+        return "";
+      }
+
+      const siteName = extractMeta(html, "og:site_name") || new URL(finalUrl).hostname.replace(/^www\./i, "");
+      const description =
+        extractMeta(html, "og:description") ||
+        extractMeta(html, "twitter:description") ||
+        extractMeta(html, "description") ||
+        cleanLdString(jsonLdNode?.description);
+
+      const developer =
+        cleanLdString(jsonLdNode?.author) ||
+        cleanLdString(jsonLdNode?.publisher) ||
+        cleanLdString(jsonLdNode?.creator) ||
+        extractMeta(html, "author");
+
+      const releaseDate =
+        extractMeta(html, "article:published_time") ||
+        extractMeta(html, "og:updated_time") ||
+        cleanLdString(jsonLdNode?.datePublished) ||
+        "";
+
+      const rawKeywords = extractMeta(html, "keywords");
+      const ldGenres = Array.isArray(jsonLdNode?.genre)
+        ? jsonLdNode.genre
+        : (jsonLdNode?.genre ? [jsonLdNode.genre] : []);
+      const tags = [...new Set([
+        ...rawKeywords.split(",").map((s) => decodeHtmlEntities(s)).filter(Boolean),
+        ...ldGenres.map((s) => decodeHtmlEntities(String(s))).filter(Boolean)
+      ])].slice(0, 10);
+
+      const ldImage = typeof jsonLdNode?.image === "string"
+        ? jsonLdNode.image
+        : (Array.isArray(jsonLdNode?.image) ? jsonLdNode.image[0] : jsonLdNode?.image?.url);
+      const image = resolveAbsUrl(extractMeta(html, "og:image") || extractMeta(html, "twitter:image") || ldImage || "", finalUrl);
+
+      const badImgRegex = /(avatar|logo|favicon|icon|sprite|placeholder|blank|loading|spinner|emoji|smilies|badge|button|1x1|\.svg|\.ico)/i;
+      const contentImgs = [];
+      for (const m of html.matchAll(/<img[^>]+(?:src|data-src|data-original)=["']([^"']+)["'][^>]*>/gi)) {
+        const abs = resolveAbsUrl(m[1], finalUrl);
+        if (abs && !badImgRegex.test(abs) && abs !== image && !contentImgs.includes(abs)) {
+          contentImgs.push(abs);
+          if (contentImgs.length >= 8) break;
+        }
+      }
+
+      // Extract readable body text (strip scripts, styles, nav/header/footer)
+      const mainChunk =
+        (html.match(/<main[^>]*>([\s\S]*?)<\/main>/i)?.[1]) ||
+        (html.match(/<article[^>]*>([\s\S]*?)<\/article>/i)?.[1]) ||
+        (html.match(/<body[^>]*>([\s\S]*?)<\/body>/i)?.[1]) ||
+        html;
+
+      const bodyText = decodeHtmlEntities(
+        mainChunk
+          .replace(/<(script|style|noscript|svg|nav|header|footer)[^>]*>[\s\S]*?<\/\1>/gi, " ")
+          .replace(/<br\s*\/?>/gi, "\n")
+          .replace(/<\/(p|div|li|h[1-6]|tr)>/gi, "\n")
+          .replace(/<[^>]+>/g, " ")
+          .replace(/[ \t]+/g, " ")
+          .replace(/\n{3,}/g, "\n\n")
+      ).trim().slice(0, 5500);
+
+      const combinedLower = `${title}\n${description}\n${bodyText}`.toLowerCase();
+      return {
+        title,
+        siteName,
+        lang,
+        developer,
+        releaseDate,
+        description,
+        bodyText,
+        tags,
+        image,
+        screenshots: contentImgs,
+        isAndroid: /android|\.apk\b|google play|joiplay/i.test(combinedLower),
+        isPc: /windows|win64|win32|\bpc\b|linux|macos|\.exe|\.zip|\.rar/i.test(combinedLower) || !/play\.google\.com/i.test(finalUrl),
+        source: finalUrl
+      };
+    };
+
+    // Generic Web Page Metadata Extractor for Gemini Translation & Search
+    if (url.pathname === "/api/web-meta") {
+      const webCors = getCorsHeaders(request);
+      if (request.method === "OPTIONS") {
+        return new Response(null, { headers: webCors });
+      }
+      if (!isOriginAllowed(request, env)) {
+        return new Response(JSON.stringify({ error: "Origin không được phép." }), {
+          status: 403,
+          headers: { ...webCors, "Content-Type": "application/json" }
+        });
+      }
+
+      const staffAuth = await verifyStaffRequest(request, env);
+      if (!staffAuth.ok) {
+        return new Response(JSON.stringify({ error: staffAuth.error }), {
+          status: staffAuth.status,
+          headers: { ...webCors, "Content-Type": "application/json" }
+        });
+      }
+
+      try {
+        const targetUrl = (url.searchParams.get("url") || "").trim();
+        const safeParsed = isSafePublicWebUrl(targetUrl);
+        if (!safeParsed) {
+          return new Response(JSON.stringify({ success: false, error: "URL trang web không hợp lệ." }), {
+            status: 400,
+            headers: { ...webCors, "Content-Type": "application/json" }
+          });
+        }
+
+        const { resp, finalUrl } = await fetchWithSafeRedirects(safeParsed.toString());
+        const html = resp.ok ? await resp.text() : "";
+        let data = resp.ok ? extractWebPageMetadata(html, finalUrl) : null;
+
+        // If blocked (403/503 Cloudflare) or JS-only SPA with very little text, try Jina Reader markdown fallback
+        const needsReaderFallback = !data || (!data.bodyText || data.bodyText.length < 220);
+        if (needsReaderFallback) {
+          try {
+            const readerRes = await fetch(`https://r.jina.ai/${safeParsed.toString()}`, {
+              headers: { "Accept": "text/plain", "X-No-Cache": "true" }
+            });
+            if (readerRes.ok) {
+              const mdText = (await readerRes.text()).slice(0, 7000);
+              const titleLine = (mdText.match(/^Title:\s*(.+)$/im)?.[1] || "").trim();
+              const cleanBody = mdText
+                .replace(/^Title:.*$/im, "")
+                .replace(/^URL Source:.*$/im, "")
+                .replace(/^Markdown Content:\s*/im, "")
+                .trim()
+                .slice(0, 5500);
+              const mdImages = [...new Set(
+                [...mdText.matchAll(/!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/g)].map((m) => m[1])
+              )].filter((u) => !/(avatar|logo|favicon|icon|sprite|1x1|\.svg)/i.test(u)).slice(0, 8);
+              if (cleanBody.length >= 80 || titleLine) {
+                data = {
+                  title: data?.title || titleLine,
+                  siteName: data?.siteName || safeParsed.hostname.replace(/^www\./i, ""),
+                  lang: data?.lang || "",
+                  developer: data?.developer || "",
+                  releaseDate: data?.releaseDate || "",
+                  description: data?.description || cleanBody.slice(0, 320),
+                  bodyText: cleanBody || data?.bodyText || "",
+                  tags: data?.tags || [],
+                  image: data?.image || mdImages[0] || "",
+                  screenshots: (data?.screenshots?.length ? data.screenshots : mdImages).slice(0, 8),
+                  isAndroid: /android|\.apk\b|google play|joiplay/i.test(`${titleLine}\n${cleanBody}`) || Boolean(data?.isAndroid),
+                  isPc: data?.isPc ?? true,
+                  source: finalUrl
+                };
+              }
+            }
+          } catch {
+            // ignore Jina fallback failure
+          }
+        }
+
+        if (!data) {
+          return new Response(JSON.stringify({
+            success: true,
+            blocked: true,
+            data: {
+              title: "",
+              siteName: safeParsed.hostname.replace(/^www\./i, ""),
+              source: safeParsed.toString(),
+              blockedStatus: resp.status
+            }
+          }), {
+            status: 200,
+            headers: { ...webCors, "Content-Type": "application/json" }
+          });
+        }
+
+        return new Response(JSON.stringify({ success: true, data }), {
+          status: 200,
+          headers: { ...webCors, "Content-Type": "application/json" }
+        });
+      } catch (err) {
+        return new Response(JSON.stringify({ success: false, error: err.message }), {
+          status: 500,
+          headers: { ...webCors, "Content-Type": "application/json" }
+        });
+      }
+    }
+
     // Metadata extractor for itch.io pages (strictly locked to *.itch.io)
     if (url.pathname === "/api/itch-meta") {
       const itchCors = getCorsHeaders(request);
@@ -665,21 +972,6 @@ export default {
           headers: { ...itchCors, "Content-Type": "application/json" }
         });
       }
-
-      const decodeHtmlEntities = (str = "") => String(str)
-        .replace(/&amp;/gi, "&")
-        .replace(/&quot;/gi, "\"")
-        .replace(/&#39;|&apos;/gi, "'")
-        .replace(/&lt;/gi, "<")
-        .replace(/&gt;/gi, ">")
-        .replace(/&nbsp;/gi, " ")
-        .trim();
-
-      const extractMeta = (html, prop) => {
-        const regex = new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]+content=["']([^"']+)["']`, "i");
-        const revRegex = new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${prop}["']`, "i");
-        return decodeHtmlEntities((html.match(regex) || html.match(revRegex) || [])[1] || "");
-      };
 
       const fetchItchPage = async (pageUrl) => {
         const parsed = new URL(pageUrl);

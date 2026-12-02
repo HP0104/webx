@@ -61,17 +61,23 @@ function GameForm({
 
   const handleSearchAI = async () => {
     const gameName = searchQuery.trim();
-    if (!gameName) return alert('Vui lòng nhập Tên Game để tìm kiếm!');
+    if (!gameName) return alert('Vui lòng nhập Tên Game hoặc dán Link URL để tìm kiếm!');
     if (!geminiApiKey.trim()) return alert('Vui lòng nhập Gemini API Key để tìm kiếm!');
     
+    const hasCustomUrl = /https?:\/\//i.test(gameName) && !/store\.steampowered\.com|steamcommunity\.com|\.itch\.io/i.test(gameName);
     setIsSearching(true);
-    setAiSearchStatus({ type: 'info', text: 'Đang tra cứu dữ liệu từ Steam, itch.io và Gemini Google Search...' });
+    setAiSearchStatus({
+      type: 'info',
+      text: hasCustomUrl
+        ? 'Đang đọc nội dung trang web, dịch tiếng Việt và dùng Gemini tìm kiếm bổ sung...'
+        : 'Đang tra cứu dữ liệu từ Steam, itch.io và Gemini Google Search...'
+    });
     try {
       const webData = await searchSteamThenTranslateGameInfo(geminiApiKey.trim(), gameName);
 
       setNewGame(prev => ({
         ...prev,
-        title: webData.title || gameName,
+        title: webData.title || (/^https?:\/\//i.test(gameName) ? prev.title : gameName),
         price: webData.price || 0,
         image: webData.image || prev.image || '',
         tags: Array.isArray(webData.tags) ? webData.tags.join(', ') : '',
@@ -381,7 +387,7 @@ function GameForm({
         {editingGameId ? 'Chỉnh sửa Game' : 'Thêm Game Mới'}
       </h2>
       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem', marginBottom: '1.5rem', padding: '1rem', backgroundColor: 'rgba(255, 255, 255, 0.02)', border: '1px solid var(--color-border)', borderRadius: '8px' }}>
-        <label style={{ color: 'var(--color-text-muted)', fontSize: '0.85rem', fontWeight: 600 }}>Tìm dữ liệu game (Steam / itch.io / Gemini Search) và dịch tiếng Việt</label>
+        <label style={{ color: 'var(--color-text-muted)', fontSize: '0.85rem', fontWeight: 600 }}>Tìm dữ liệu game (Tên game / Steam / itch.io / Link web bất kỳ) &amp; Dịch tiếng Việt</label>
         <input
           type="text"
           className="input-field"
@@ -395,7 +401,7 @@ function GameForm({
           <input 
             type="text" 
             className="input-field" 
-            placeholder="Nhập tên game, link Steam, appId hoặc link itch.io..." 
+            placeholder="Nhập tên game hoặc dán link trang web bất kỳ (Steam, itch.io, F95Zone, DLsite, VNDB, Patreon...)" 
             value={searchQuery} 
             onChange={e => setSearchQuery(e.target.value)} 
             style={{ flex: 1 }} 
@@ -411,7 +417,7 @@ function GameForm({
           </button>
         </div>
         <span style={{ color: 'var(--color-text-muted)', fontSize: '0.75rem' }}>
-          Ưu tiên nguồn Steam &amp; itch.io (ảnh bìa, screenshot, cấu hình); nếu không có sẽ dùng Gemini Google Search để tra cứu và dịch sang tiếng Việt.
+          Hỗ trợ dán link trang web bất kỳ (tiếng Anh, Nhật, Trung...): hệ thống sẽ lấy dữ liệu &amp; ảnh trên trang, dịch sang tiếng Việt và để Gemini tìm kiếm thêm thông tin còn thiếu.
         </span>
         {aiSearchStatus && (
           <div style={{

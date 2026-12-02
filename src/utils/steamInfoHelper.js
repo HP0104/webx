@@ -190,6 +190,12 @@ const getItchUrlFromInput = (input = '') => {
   return match ? match[0] : '';
 };
 
+const extractHttpUrlFromInput = (input = '') => {
+  const match = String(input).match(/https?:\/\/[^\s<>"']+/i);
+  if (!match) return '';
+  return match[0].replace(/[),.;!?]+$/, '');
+};
+
 const getSteamAppDetails = async (appId) => {
   const attempts = [
     {
@@ -340,7 +346,7 @@ const getAvailableGeminiModels = async (apiKey) => {
   }
 };
 
-const callGeminiWithFallback = async ({ apiKey, prompt, temperature = 0.2, useSearch = false }) => {
+const callGeminiWithFallback = async ({ apiKey, prompt, temperature = 0.2, useSearch = false, useUrlContext = false }) => {
   const models = await getAvailableGeminiModels(apiKey);
   if (!models.length) {
     throw new Error('API key này không có model Gemini nào hỗ trợ generateContent.');
@@ -349,15 +355,19 @@ const callGeminiWithFallback = async ({ apiKey, prompt, temperature = 0.2, useSe
   let lastError = null;
 
   for (const model of models) {
-    const buildBody = ({ withSearch, withSafety }) => {
+    const buildBody = ({ withSearch, withUrlContext, withSafety }) => {
+      const hasTools = withSearch || withUrlContext;
       const payload = {
         contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: withSearch
+        generationConfig: hasTools
           ? { temperature }
           : { temperature, response_mime_type: 'application/json' }
       };
-      if (withSearch) {
-        payload.tools = [{ google_search: {} }];
+      if (hasTools) {
+        const tools = [];
+        if (withUrlContext) tools.push({ url_context: {} });
+        if (withSearch) tools.push({ google_search: {} });
+        payload.tools = tools;
       }
       if (withSafety) {
         payload.safetySettings = GEMINI_SAFETY_SETTINGS;
@@ -365,16 +375,20 @@ const callGeminiWithFallback = async ({ apiKey, prompt, temperature = 0.2, useSe
       return payload;
     };
 
-    const attempts = useSearch
-      ? [
-          { withSearch: true, withSafety: true },
-          { withSearch: true, withSafety: false },
-          { withSearch: false, withSafety: true }
-        ]
-      : [
-          { withSearch: false, withSafety: true },
-          { withSearch: false, withSafety: false }
-        ];
+    const attempts = [];
+    if (useUrlContext && useSearch) {
+      attempts.push({ withSearch: true, withUrlContext: true, withSafety: true });
+      attempts.push({ withSearch: true, withUrlContext: false, withSafety: true });
+      attempts.push({ withSearch: true, withUrlContext: false, withSafety: false });
+      attempts.push({ withSearch: false, withUrlContext: false, withSafety: true });
+    } else if (useSearch) {
+      attempts.push({ withSearch: true, withUrlContext: false, withSafety: true });
+      attempts.push({ withSearch: true, withUrlContext: false, withSafety: false });
+      attempts.push({ withSearch: false, withUrlContext: false, withSafety: true });
+    } else {
+      attempts.push({ withSearch: false, withUrlContext: false, withSafety: true });
+      attempts.push({ withSearch: false, withUrlContext: false, withSafety: false });
+    }
 
     for (const opts of attempts) {
       try {
@@ -393,7 +407,7 @@ const callGeminiWithFallback = async ({ apiKey, prompt, temperature = 0.2, useSe
           if (isFatalKeyError(response.status, msg)) {
             throw new Error(`Gemini API Key không hợp lệ: ${msg}`);
           }
-          const isUnsupportedToolOrSafety = response.status === 400 && /tool|search|safety|grounding/i.test(msg);
+          const isUnsupportedToolOrSafety = response.status === 400 && /tool|search|safety|grounding|url_context|url context/i.test(msg);
           if (isUnsupportedToolOrSafety) {
             lastError = new Error(msg);
             continue;
@@ -621,6 +635,120 @@ const getSteamInfoByAppId = async (appId, gameName) => {
   };
 };
 
+const parseHtmlInBrowser = (html, pageUrl) => {
+  if (!html || typeof DOMParser === 'undefined') return null;
+  try {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const getMeta = (sel) => cleanText(doc.querySelector(sel)?.getAttribute('content') || '');
+    const resolveUrl = (raw) => {
+      try {
+        if (!raw || raw.startsWith('data:') || raw.startsWith('javascript:')) return '';
+        const u = new URL(raw, pageUrl);
+        return (u.protocol === 'https:' || u.protocol === 'http:') ? u.toString() : '';
+      } catch {
+        return '';
+      }
+    };
+
+    const title =
+      getMeta('meta[property="og:title"]') ||
+      getMeta('meta[name="twitter:title"]') ||
+      cleanText(doc.querySelector('h1')?.textContent || '') ||
+      cleanText(doc.querySelector('title')?.textContent || '');
+    const siteName = getMeta('meta[property="og:site_name"]') || new URL(pageUrl).hostname.replace(/^www\./i, '');
+    const lang = cleanText(doc.documentElement?.getAttribute('lang') || '');
+    const developer = getMeta('meta[name="author"]');
+    const releaseDate = getMeta('meta[property="article:published_time"]') || getMeta('meta[property="og:updated_time"]');
+    const description =
+      getMeta('meta[property="og:description"]') ||
+      getMeta('meta[name="twitter:description"]') ||
+      getMeta('meta[name="description"]');
+    const image = resolveUrl(getMeta('meta[property="og:image"]') || getMeta('meta[name="twitter:image"]'));
+
+    const screenshots = [];
+    for (const img of doc.querySelectorAll('main img, article img, body img')) {
+      const src = resolveUrl(img.getAttribute('src') || img.getAttribute('data-src') || img.getAttribute('data-original') || '');
+      if (src && isLikelyDirectImageUrl(src) && src !== image && !screenshots.includes(src)) {
+        screenshots.push(src);
+        if (screenshots.length >= 8) break;
+      }
+    }
+
+    const contentRoot = (doc.querySelector('main, article') || doc.body)?.cloneNode(true);
+    if (contentRoot) {
+      contentRoot.querySelectorAll('script, style, noscript, svg, nav, header, footer').forEach(el => el.remove());
+    }
+    const bodyText = cleanText(contentRoot?.textContent || '').slice(0, 5500);
+
+    return {
+      title,
+      siteName,
+      lang,
+      developer,
+      releaseDate,
+      description,
+      bodyText,
+      tags: getMeta('meta[name="keywords"]').split(',').map(cleanText).filter(Boolean).slice(0, 8),
+      image,
+      screenshots,
+      isAndroid: /android|\.apk\b|google play|joiplay/i.test(`${title} ${description} ${bodyText}`),
+      isPc: /windows|win64|\bpc\b|linux|macos|\.exe/i.test(`${title} ${description} ${bodyText}`) || !/play\.google\.com/i.test(pageUrl),
+      source: pageUrl
+    };
+  } catch {
+    return null;
+  }
+};
+
+const getWebPageInfo = async (pageUrl) => {
+  if (!pageUrl) return null;
+
+  // 1. Try Cloudflare Worker /api/web-meta (fast, supports Jina Reader fallback for SPAs)
+  try {
+    const authHeaders = await getStaffAuthHeaders();
+    const res = await fetch(`${WORKER_BASE_URL}/api/web-meta?url=${encodeURIComponent(pageUrl)}`, {
+      headers: authHeaders,
+      signal: AbortSignal.timeout(12000)
+    });
+    if (res.ok) {
+      const json = await res.json().catch(() => null);
+      if (json?.success && json?.data) {
+        return { ...json.data, _blocked: Boolean(json.blocked) };
+      }
+    }
+  } catch (err) {
+    console.warn('Worker web-meta fallback:', err.message);
+  }
+
+  // 2. Client-side CORS proxy fallback if Worker endpoint is unavailable
+  for (const proxyFn of CORS_PROXIES) {
+    try {
+      const res = await fetch(proxyFn(pageUrl), { signal: AbortSignal.timeout(8000) });
+      if (!res.ok) continue;
+      const html = await res.text();
+      const parsed = parseHtmlInBrowser(html, pageUrl);
+      if (parsed && (parsed.title || parsed.bodyText)) {
+        return parsed;
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  return {
+    title: '',
+    siteName: (() => {
+      try {
+        return new URL(pageUrl).hostname.replace(/^www\./i, '');
+      } catch {
+        return 'Web';
+      }
+    })(),
+    source: pageUrl,
+    _blocked: true
+  };
+};
+
 const getItchInfo = async ({ url = '', query = '' }) => {
   try {
     const param = url ? `url=${encodeURIComponent(url)}` : `q=${encodeURIComponent(query)}`;
@@ -754,12 +882,80 @@ ${JSON.stringify({
   };
 };
 
+const analyzeWebPageWithGemini = async (apiKey, { pageUrl, extraNote = '', pageData = {}, existingInfo = {} }) => {
+  const truncatedData = {
+    url: pageUrl,
+    siteName: pageData.siteName || '',
+    language: pageData.lang || 'không rõ (có thể là tiếng Anh/Nhật/Trung/Hàn...)',
+    rawTitle: pageData.title || '',
+    developer: pageData.developer || '',
+    releaseDate: pageData.releaseDate || '',
+    tags: pageData.tags || [],
+    metaDescription: pageData.description || '',
+    extractedPageText: (pageData.bodyText || '').slice(0, 4500),
+    foundImages: uniqueUrls([pageData.image, ...(pageData.screenshots || [])]).slice(0, 8),
+    pageFetchBlocked: Boolean(pageData._blocked)
+  };
+
+  const prompt = `Bạn là chuyên gia phân tích, dịch thuật game đa ngôn ngữ và tra cứu cơ sở dữ liệu game PC/Android (Steam, itch.io, F95Zone, DLsite, VNDB, Patreon...).
+Người dùng vừa cung cấp đường link trang web: ${pageUrl}
+${extraNote ? `Ghi chú / yêu cầu tìm thêm của người dùng: "${extraNote}"` : ''}
+
+NHIỆM VỤ CỦA BẠN:
+1. Đọc kỹ toàn bộ dữ liệu trích xuất từ trang web bên dưới (dù trang web đó viết bằng tiếng Anh, tiếng Nhật, tiếng Trung, tiếng Hàn hay ngôn ngữ khác) và **DỊCH chuẩn xác sang tiếng Việt** tự nhiên, giữ đúng tên riêng của game và nhân vật/studio.
+2. Nếu dữ liệu trích xuất bị thiếu hoặc bị chặn, hãy dùng **URL Context** đọc trực tiếp đường link trên VÀ dùng **Google Search** dựa theo tên game / tác giả / nội dung trên trang đó để **TÌM KIẾM THÊM** thông tin còn thiếu:
+   - Tên chuẩn của game (nếu trang có tên tiếng Nhật/Trung hãy giữ dạng dễ nhận biết, có thể kèm tên tiếng Anh nếu phổ biến).
+   - Nhà phát triển / Studio chính xác.
+   - Ngày phát hành (YYYY-MM-DD hoặc rỗng nếu không rõ).
+   - Engine game đang dùng (Ren'Py, RPG Maker, Unity, Unreal, HTML...) và **Android có chơi được không, chơi bằng cách nào** (có bản APK Android chính thức không, hay chơi qua giả lập JoiPlay + plugin / Winlator, hay chỉ chơi PC).
+   - Cấu hình PC tối thiểu (tiếng Việt).
+   - Thể loại / Tags ngắn gọn (có thể giữ tag quen thuộc như 18+, Visual Novel, RPG, Action...).
+3. KHÔNG ĐƯỢC bịa link ảnh: ưu tiên giữ lại các link ảnh thật tìm thấy trong foundImages hoặc link ảnh trực tiếp (.jpg/.png/.webp) có trong kết quả tìm kiếm thật.
+
+Chỉ trả về DUY NHẤT một JSON object hợp lệ (không thêm chữ giải thích ngoài JSON):
+{
+  "title": "Tên chuẩn của game",
+  "developer": "Tên nhà phát triển / studio",
+  "releaseDate": "YYYY-MM-DD hoặc rỗng",
+  "description": "Mô tả tiếng Việt tự nhiên 3-5 câu được dịch & tổng hợp chính xác từ trang web + kết quả tìm thêm.",
+  "systemRequirements": "Cấu hình PC tối thiểu bằng tiếng Việt",
+  "tags": ["PC", "18+"],
+  "platforms": ["PC"],
+  "androidSupport": "native | emulator | pc_only",
+  "androidGuide": "1-2 câu tiếng Việt nêu rõ Android có chơi được không và cách chơi cụ thể.",
+  "image": "URL ảnh bìa trực tiếp hoặc rỗng",
+  "screenshots": [],
+  "source": "${pageUrl}"
+}
+
+Dữ liệu trích xuất từ trang web nguồn:
+${JSON.stringify(truncatedData, null, 2)}
+${existingInfo.description ? `\nThông tin nền khác:\n${existingInfo.description}` : ''}`;
+
+  const { parsed, groundingUrls, usedSearch } = await callGeminiWithFallback({
+    apiKey,
+    prompt,
+    temperature: 0.2,
+    useSearch: true,
+    useUrlContext: true
+  });
+
+  return {
+    ...parsed,
+    _usedSearch: usedSearch,
+    _groundingUrls: groundingUrls
+  };
+};
+
 export const searchSteamThenTranslateGameInfo = async (apiKey, input) => {
   const query = cleanText(input);
   const itchUrl = getItchUrlFromInput(query);
   const appId = getSteamAppIdFromUrl(query) || (/^\d+$/.test(query) ? query : '');
+  const genericWebUrl = (!appId && !itchUrl) ? extractHttpUrlFromInput(query) : '';
+  const extraPromptNote = genericWebUrl ? cleanText(query.replace(genericWebUrl, '')) : '';
 
   let baseInfo = null;
+  let webPageData = null;
   let sourceLabel = '';
   let isFromSteam = false;
 
@@ -769,8 +965,35 @@ export const searchSteamThenTranslateGameInfo = async (apiKey, input) => {
     if (baseInfo) sourceLabel = 'itch.io';
   }
 
-  // 2. Nếu chưa có -> tìm trên Steam (hỗ trợ cả Worker cookie 18+ và CORS proxies)
-  if (!baseInfo && !itchUrl) {
+  // 2. Nếu là link trang web bất kỳ khác -> đọc & trích xuất nội dung trang qua Worker/CORS + dịch & tìm thêm với Gemini
+  if (!baseInfo && genericWebUrl) {
+    webPageData = await getWebPageInfo(genericWebUrl);
+    if (webPageData) {
+      baseInfo = {
+        appId: `web-${Date.now()}`,
+        title: cleanText(webPageData.title || '') || extraPromptNote || webPageData.siteName || '',
+        image: webPageData.image || '',
+        description: cleanText(webPageData.description || webPageData.bodyText || '').slice(0, 1200),
+        developer: cleanText(webPageData.developer || ''),
+        releaseDate: normalizeReleaseDate(webPageData.releaseDate || ''),
+        price: 0,
+        platforms: {
+          pc: webPageData.isPc !== false,
+          android: Boolean(webPageData.isAndroid)
+        },
+        tags: [...new Set([...(webPageData.tags || []), 'PC', ...(webPageData.isAndroid ? ['Android'] : [])])],
+        systemRequirements: '',
+        screenshots: Array.isArray(webPageData.screenshots) ? webPageData.screenshots : [],
+        source: webPageData.source || genericWebUrl
+      };
+      sourceLabel = webPageData._blocked
+        ? 'Gemini URL + Google Search'
+        : `${webPageData.siteName || 'Web'} + Gemini Search`;
+    }
+  }
+
+  // 3. Nếu chưa có -> tìm trên Steam (hỗ trợ cả Worker cookie 18+ và CORS proxies)
+  if (!baseInfo && !itchUrl && !genericWebUrl) {
     try {
       baseInfo = appId
         ? await getSteamInfoByAppId(appId, '')
@@ -784,14 +1007,14 @@ export const searchSteamThenTranslateGameInfo = async (apiKey, input) => {
     }
   }
 
-  // 3. Nếu không có trên Steam -> thử tìm trên itch.io qua Worker
-  if (!baseInfo && !appId && !itchUrl) {
+  // 4. Nếu không có trên Steam -> thử tìm trên itch.io qua Worker
+  if (!baseInfo && !appId && !itchUrl && !genericWebUrl) {
     baseInfo = await getItchInfo({ query });
     if (baseInfo) sourceLabel = 'itch.io';
   }
 
-  // 4. Nếu vẫn chưa có và có RAWG key -> thử RAWG Database
-  if (!baseInfo && !appId && getActiveRawgKey()) {
+  // 5. Nếu vẫn chưa có và có RAWG key -> thử RAWG Database
+  if (!baseInfo && !appId && !genericWebUrl && getActiveRawgKey()) {
     try {
       const rawgResults = await searchGames(query, 5);
       const bestRawg = (rawgResults || [])
@@ -849,7 +1072,14 @@ export const searchSteamThenTranslateGameInfo = async (apiKey, input) => {
 
   const hasRichBaseDescription = Boolean(baseInfo.description && baseInfo.description.length >= 40 && baseInfo.image);
   try {
-    if (isFromSteam || (sourceLabel && hasRichBaseDescription)) {
+    if (genericWebUrl) {
+      aiResult = await analyzeWebPageWithGemini(apiKey, {
+        pageUrl: genericWebUrl,
+        extraNote: extraPromptNote,
+        pageData: webPageData || {},
+        existingInfo: baseInfo
+      });
+    } else if (isFromSteam || (sourceLabel && hasRichBaseDescription)) {
       aiResult = await translateGameInfoWithGemini(apiKey, { ...baseInfo, tags }, sourceLabel || 'Web');
     } else {
       aiResult = await generateCommunityGameInfoWithGemini(apiKey, query, { ...baseInfo, tags });
