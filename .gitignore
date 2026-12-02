@@ -34,3 +34,4 @@ check_*.mjs
 scratch/
 tools/
 .gofile-keeper-state.json
+.streamhg-keeper-state.json

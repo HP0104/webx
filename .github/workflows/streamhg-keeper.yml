@@ -1,0 +1,73 @@
+name: StreamHG Video Keeper Bot
+
+on:
+  schedule:
+    # Chạy 2 lần/ngày (10:23 sáng & 22:23 tối giờ VN) để kiểm tra video chết và giữ sống tập sắp quá hạn 120 ngày
+    - cron: '23 3,15 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Chỉ kiểm tra trạng thái sống/chết & đếm ngày hết hạn (không mở trình duyệt)'
+        required: false
+        default: false
+        type: boolean
+      test_code:
+        description: 'Tùy chọn: chỉ test giữ sống đúng 1 file_code (ví dụ: djstv5ss1anc)'
+        required: false
+        default: ''
+        type: string
+      force_keepalive_days:
+        description: 'Tùy chọn: ngưỡng ngày chưa xem để giữ sống (0 = mặc định 60 ngày)'
+        required: false
+        default: '0'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: streamhg-keeper
+  cancel-in-progress: false
+
+jobs:
+  keep-videos-alive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Restore StreamHG Keeper state
+        uses: actions/cache/restore@v4
+        with:
+          path: .streamhg-keeper-state.json
+          key: streamhg-keeper-state-${{ github.run_id }}
+          restore-keys: |
+            streamhg-keeper-state-
+
+      - name: Run StreamHG Video Keeper Bot
+        run: node scripts/streamhg-keeper.mjs
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true && 'true' || 'false' }}
+          TEST_CODE: ${{ github.event_name == 'workflow_dispatch' && inputs.test_code || '' }}
+          FORCE_KEEPALIVE_DAYS: ${{ github.event_name == 'workflow_dispatch' && inputs.force_keepalive_days || '0' }}
+          KEEP_ALIVE_AFTER_DAYS: '60'
+          ALERT_INACTIVE_DAYS: '95'
+          INACTIVE_DELETE_DAYS: '120'
+          MAX_KEEPALIVE_PER_RUN: '12'
+          MAX_RUN_MINUTES: '28'
+          STREAMHG_API_KEY: ${{ secrets.STREAMHG_API_KEY }}
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+
+      - name: Save StreamHG Keeper state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .streamhg-keeper-state.json
+          key: streamhg-keeper-state-${{ github.run_id }}
