@@ -199,7 +199,7 @@ Please check the URL or consult our agent guides and sitemap:
 `;
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const corsHeaders = getCorsHeaders(request);
 
     // Handle CORS preflight requests
@@ -1337,6 +1337,37 @@ export default {
       }
     }
 
+    if (url.pathname === "/api/trigger-rebuild" && (request.method === "POST" || request.method === "OPTIONS")) {
+      const rebuildCors = getCorsHeaders(request);
+      if (request.method === "OPTIONS") {
+        return new Response(null, { headers: rebuildCors });
+      }
+      if (!isOriginAllowed(request, env)) {
+        return new Response(JSON.stringify({ success: false, error: "Origin không được phép." }), {
+          status: 403,
+          headers: { ...rebuildCors, "Content-Type": "application/json" }
+        });
+      }
+      const staffAuth = await verifyStaffRequest(request, env);
+      if (!staffAuth.ok) {
+        return new Response(JSON.stringify({ success: false, error: staffAuth.error }), {
+          status: staffAuth.status,
+          headers: { ...rebuildCors, "Content-Type": "application/json" }
+        });
+      }
+      if (!env?.GITHUB_DISPATCH_TOKEN) {
+        return new Response(JSON.stringify({ success: false, error: "Chưa cấu hình GITHUB_DISPATCH_TOKEN trên Worker." }), {
+          status: 503,
+          headers: { ...rebuildCors, "Content-Type": "application/json" }
+        });
+      }
+      await triggerGitHubPagesRebuild(env, true);
+      return new Response(JSON.stringify({ success: true }), {
+        status: 200,
+        headers: { ...rebuildCors, "Content-Type": "application/json" }
+      });
+    }
+
     if (request.method === "GET" && url.hostname.includes("web18p.xyz")) {
       const originResponse = await fetch(request);
 
@@ -1350,6 +1381,21 @@ export default {
             "Cache-Control": "no-cache"
           }
         });
+      }
+
+      // Smart hybrid fallback: if origin returns 404 for a newly published /game/, /video/, or /manga/
+      // that already exists in Firestore, serve full 200 OK HTML (SPA + SEO) and queue Pages rebuild.
+      if (
+        originResponse.status === 404 &&
+        (url.pathname.startsWith("/game/") || url.pathname.startsWith("/video/") || url.pathname.startsWith("/manga/"))
+      ) {
+        const dynamicResponse = await buildDynamicFallbackPage(url, env);
+        if (dynamicResponse) {
+          if (ctx && typeof ctx.waitUntil === "function") {
+            ctx.waitUntil(triggerGitHubPagesRebuild(env));
+          }
+          return dynamicResponse;
+        }
       }
 
       // Add/ensure 'Vary: Accept' header is present on all origin responses
@@ -1688,14 +1734,63 @@ function getVideoThumbnailHelper(rawUrl) {
   return null;
 }
 
-async function handleCrawlerMetadata(url, env) {
+let lastRebuildTriggerMs = 0;
+
+async function triggerGitHubPagesRebuild(env, bypassCooldown = false) {
+  const token = String(env?.GITHUB_DISPATCH_TOKEN || "").trim();
+  if (!token) return;
+
+  const now = Date.now();
+  if (!bypassCooldown && now - lastRebuildTriggerMs < 5 * 60 * 1000) return;
+
+  try {
+    const cache = caches.default;
+    const lockReq = new Request("https://web18p.xyz/__internal/rebuild-lock");
+    if (!bypassCooldown) {
+      const cached = await cache.match(lockReq);
+      if (cached) return;
+    }
+    lastRebuildTriggerMs = now;
+    await cache.put(
+      lockReq,
+      new Response("1", { headers: { "Cache-Control": "max-age=300" } })
+    );
+  } catch {
+    lastRebuildTriggerMs = now;
+  }
+
+  const repo = env?.GITHUB_REPO || "HP0104/webx";
+  const workflowFile = env?.GITHUB_WORKFLOW_FILE || "deploy-pages.yml";
+  const ref = env?.GITHUB_WORKFLOW_REF || "main";
+
+  await fetch(
+    `https://api.github.com/repos/${repo}/actions/workflows/${encodeURIComponent(workflowFile)}/dispatches`,
+    {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${token}`,
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "web18p-cloudflare-worker",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ ref })
+    }
+  ).catch(() => {});
+}
+
+async function fetchItemSeoMetadata(url, env) {
   const pathname = url.pathname;
   const projectId = env.FIREBASE_PROJECT_ID || "webk-a064e";
 
+  let found = false;
   let title = "WEB18P - Kho Game Việt Hóa và Phim";
+  let heading = "WEB18P - Kho Game Việt Hóa và Phim";
   let description = "Kho game Việt hóa và Phim, game PC và Android được cập nhật thường xuyên.";
+  let fullDescription = description;
   let image = "https://web18p.xyz/og-banner.jpg";
   let ogType = "website";
+  let schemaType = "WebPage";
   const canonicalUrl = `https://web18p.xyz${pathname.endsWith("/") ? pathname : pathname + "/"}`;
 
   try {
@@ -1711,14 +1806,16 @@ async function handleCrawlerMetadata(url, env) {
           return gId === gameSlug || createGameSlug(gTitle, gId) === gameSlug;
         });
         if (matchedGame) {
+          found = true;
+          schemaType = "VideoGame";
           const f = matchedGame.fields || {};
           const gTitle = f.title?.stringValue || "Game";
+          heading = gTitle;
           title = `${gTitle} - Tải Game Việt Hóa | WEB18P`;
           const rawDesc = f.description?.stringValue || "";
           const cleanDesc = rawDesc.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
-          description = cleanDesc
-            ? (cleanDesc.length > 160 ? `${cleanDesc.slice(0, 160).trim()}...` : cleanDesc)
-            : `Tải ${gTitle} Việt hóa miễn phí cho PC và Android trên WEB18P.`;
+          fullDescription = cleanDesc || `Tải ${gTitle} Việt hóa miễn phí cho PC và Android trên WEB18P.`;
+          description = fullDescription.length > 160 ? `${fullDescription.slice(0, 160).trim()}...` : fullDescription;
           const cover = f.image?.stringValue || f.cover?.stringValue;
           if (cover && !cover.endsWith(".svg")) {
             image = cover;
@@ -1730,52 +1827,166 @@ async function handleCrawlerMetadata(url, env) {
       const videoId = parts[1];
       if (videoId) {
         ogType = "video.other";
-        const docUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/videos/${videoId}`;
+        schemaType = "VideoObject";
+        const docUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/videos/${encodeURIComponent(videoId)}`;
         const res = await fetch(docUrl);
         if (res.ok) {
           const docData = await res.json();
-          const f = docData.fields || {};
-          const vTitle = f.title?.stringValue || "Phim";
-          title = `${vTitle} | WEB18P`;
-          description = f.description?.stringValue || `Xem video ${vTitle} chất lượng cao trên WEB18P.`;
-          let thumb = f.thumbnail?.stringValue || f.thumbnailUrl?.stringValue;
-          if (!thumb) {
-            const rawUrl = f.videoUrl?.stringValue || f.streamtapeUrl?.stringValue || "";
-            thumb = getVideoThumbnailHelper(rawUrl);
-          }
-          if (thumb && thumb.match(/_t\.(jpg|jpeg|png|webp)$/i)) {
-            thumb = thumb.replace(/_t\.(jpg|jpeg|png|webp)$/i, ".$1");
-          }
-          if (thumb && !thumb.endsWith(".svg")) {
-            image = thumb;
+          if (docData?.fields) {
+            found = true;
+            const f = docData.fields;
+            const vTitle = f.title?.stringValue || "Phim";
+            heading = vTitle;
+            title = `${vTitle} | WEB18P`;
+            const rawDesc = (f.description?.stringValue || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+            fullDescription = rawDesc || `Xem video ${vTitle} chất lượng cao trên WEB18P.`;
+            description = fullDescription.length > 160 ? `${fullDescription.slice(0, 160).trim()}...` : fullDescription;
+            let thumb = f.thumbnail?.stringValue || f.thumbnailUrl?.stringValue;
+            if (!thumb) {
+              const rawUrl = f.videoUrl?.stringValue || f.streamtapeUrl?.stringValue || "";
+              thumb = getVideoThumbnailHelper(rawUrl);
+            }
+            if (thumb && thumb.match(/_t\.(jpg|jpeg|png|webp)$/i)) {
+              thumb = thumb.replace(/_t\.(jpg|jpeg|png|webp)$/i, ".$1");
+            }
+            if (thumb && !thumb.endsWith(".svg")) {
+              image = thumb;
+            }
           }
         }
       }
     } else if (pathname.startsWith("/videos")) {
       title = "Kho Phim Chất Lượng Cao | WEB18P";
+      heading = "Kho Phim Chất Lượng Cao";
       description = "Xem tất cả phim trên WEB18P - cập nhật liên tục với chất lượng cao.";
+      fullDescription = description;
     } else if (pathname.startsWith("/manga/")) {
       const parts = pathname.split("/").filter(Boolean);
       const mangaId = parts[1];
       if (mangaId) {
-        const docUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/manga/${mangaId}`;
+        schemaType = "Book";
+        const docUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/manga/${encodeURIComponent(mangaId)}`;
         const res = await fetch(docUrl);
         if (res.ok) {
           const docData = await res.json();
-          const f = docData.fields || {};
-          const mTitle = f.title?.stringValue || "Truyện";
-          title = `Truyện ${mTitle} - Đọc Truyện Online | WEB18P`;
-          description = f.description?.stringValue || `Đọc truyện tranh ${mTitle} trọn bộ trên WEB18P.`;
-          const cover = f.cover?.stringValue || f.image?.stringValue;
-          if (cover && !cover.endsWith(".svg")) {
-            image = cover;
+          if (docData?.fields) {
+            found = true;
+            const f = docData.fields;
+            const mTitle = f.title?.stringValue || "Truyện";
+            heading = mTitle;
+            title = `Truyện ${mTitle} - Đọc Truyện Online | WEB18P`;
+            const rawDesc = (f.description?.stringValue || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+            fullDescription = rawDesc || `Đọc truyện tranh ${mTitle} trọn bộ trên WEB18P.`;
+            description = fullDescription.length > 160 ? `${fullDescription.slice(0, 160).trim()}...` : fullDescription;
+            const cover = f.cover?.stringValue || f.image?.stringValue;
+            if (cover && !cover.endsWith(".svg")) {
+              image = cover;
+            }
           }
         }
       }
     }
   } catch (e) {
-    console.error("Error generating crawler metadata:", e.message);
+    console.error("Error resolving item metadata:", e.message);
   }
+
+  return {
+    found,
+    title,
+    heading,
+    description,
+    fullDescription,
+    image,
+    ogType,
+    schemaType,
+    canonicalUrl
+  };
+}
+
+async function buildDynamicFallbackPage(url, env) {
+  const meta = await fetchItemSeoMetadata(url, env);
+  if (!meta.found) return null;
+
+  try {
+    const shellRes = await fetch(`${url.origin}/index.html`);
+    if (!shellRes.ok) return null;
+    const shellHtml = await shellRes.text();
+
+    const escapedTitle = escapeHtml(meta.title);
+    const escapedDesc = escapeHtml(meta.description);
+    const escapedFullDesc = escapeHtml(meta.fullDescription);
+    const escapedImg = escapeHtml(meta.image);
+    const escapedCanonical = escapeHtml(meta.canonicalUrl);
+    const escapedHeading = escapeHtml(meta.heading);
+
+    const schemaJson =
+      meta.schemaType === "VideoObject"
+        ? {
+            "@context": "https://schema.org",
+            "@type": "VideoObject",
+            name: meta.title,
+            description: meta.description,
+            thumbnailUrl: meta.image,
+            contentUrl: meta.canonicalUrl
+          }
+        : {
+            "@context": "https://schema.org",
+            "@type": meta.schemaType,
+            name: meta.title,
+            description: meta.description,
+            image: meta.image,
+            url: meta.canonicalUrl
+          };
+    const schemaTag = `<script type="application/ld+json">\n${JSON.stringify(schemaJson)}\n</script>`;
+
+    const dynamicRoot = `
+  <div id="root">
+    <header style="padding: 1.5rem 2rem; border-bottom: 1px solid #222;">
+      <p style="font-weight: 700; margin: 0 0 0.5rem 0;"><a href="/">WEB18P - Kho Game Việt Hóa, Phim Bộ &amp; Truyện Tranh Online</a></p>
+      <nav aria-label="Điều hướng chính">
+        <a href="/games/">Kho Game Việt Hóa</a> |
+        <a href="/videos/all/">Phim &amp; Video HD</a> |
+        <a href="/manga/">Truyện Tranh Online</a>
+      </nav>
+    </header>
+    <main style="max-width:1200px;margin:0 auto;padding:1.5rem;color:#f3f4f6;font-family:system-ui,-apple-system,sans-serif;">
+      <h1 style="font-size:1.8rem;margin-bottom:1rem;">${escapedHeading}</h1>
+      <img src="${escapedImg}" alt="${escapedTitle}" style="max-width:100%;height:auto;border-radius:8px;margin-bottom:1rem;" />
+      <p style="font-size:1.05rem;line-height:1.7;color:#d1d5db;">${escapedFullDesc}</p>
+    </main>
+  </div>`;
+
+    let html = shellHtml
+      .replace(/<title>[\s\S]*?<\/title>/, `<title>${escapedTitle}</title>`)
+      .replace(/<link\s+rel="canonical"[\s\S]*?\/>/, `<link rel="canonical" href="${escapedCanonical}" />`)
+      .replace(/<meta\s+name="description"[\s\S]*?\/>/, `<meta name="description" content="${escapedDesc}" />`)
+      .replace(/<meta\s+property="og:type"[\s\S]*?\/>/, `<meta property="og:type" content="${meta.ogType}" />`)
+      .replace(/<meta\s+property="og:title"[\s\S]*?\/>/, `<meta property="og:title" content="${escapedTitle}" />`)
+      .replace(/<meta\s+property="og:description"[\s\S]*?\/>/, `<meta property="og:description" content="${escapedDesc}" />`)
+      .replace(/<meta\s+property="og:url"[\s\S]*?\/>/, `<meta property="og:url" content="${escapedCanonical}" />`)
+      .replace(/<meta\s+property="og:image"[\s\S]*?\/>/, `<meta property="og:image" content="${escapedImg}" />`)
+      .replace(/<meta\s+name="twitter:title"[\s\S]*?\/>/, `<meta name="twitter:title" content="${escapedTitle}" />`)
+      .replace(/<meta\s+name="twitter:description"[\s\S]*?\/>/, `<meta name="twitter:description" content="${escapedDesc}" />`)
+      .replace(/<meta\s+name="twitter:image"[\s\S]*?\/>/, `<meta name="twitter:image" content="${escapedImg}" />`)
+      .replace("</head>", `  ${schemaTag}\n</head>`)
+      .replace(/<div id="root">[\s\S]*?<\/div>(?=\s*(?:<script|<\/body>))/, dynamicRoot);
+
+    return new Response(html, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "public, max-age=120",
+        "Vary": "Accept"
+      }
+    });
+  } catch (err) {
+    console.warn("Dynamic fallback page error:", err.message);
+    return null;
+  }
+}
+
+async function handleCrawlerMetadata(url, env) {
+  const { title, description, image, ogType, canonicalUrl } = await fetchItemSeoMetadata(url, env);
 
   const escapedTitle = escapeHtml(title);
   const escapedDesc = escapeHtml(description);
