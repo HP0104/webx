@@ -6,6 +6,7 @@ import { getGamePath } from '../utils/gameRoutes';
 import VideoCardItem from '../components/VideoCardItem';
 import Pagination from '../components/Pagination';
 import { matchSearch } from '../utils/searchUtils';
+import { groupVideosIntoSeries } from '../utils/videoSeriesGrouping';
 
 // Helper to safely extract tags array from either Array or comma-delimited string
 const parseTags = (tags) => {
@@ -56,10 +57,12 @@ function Category() {
         matchSearch(g.description, searchQuery)
       ).map(g => ({ ...g, itemType: 'game' }));
 
-      const videoMatches = videos.filter(v => 
+      const groupedVideos = groupVideosIntoSeries(videos);
+      const videoMatches = groupedVideos.filter(v => 
         matchSearch(v.title, searchQuery) || 
         matchSearch(v.description, searchQuery) ||
-        parseTags(v.tags).some(t => matchSearch(t, searchQuery))
+        parseTags(v.tags).some(t => matchSearch(t, searchQuery)) ||
+        (Array.isArray(v.episodes) && v.episodes.some(ep => matchSearch(ep.title, searchQuery)))
       ).map(v => ({ ...v, itemType: 'video' }));
 
       list = [...gameMatches, ...videoMatches];

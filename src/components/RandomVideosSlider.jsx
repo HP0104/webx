@@ -3,6 +3,7 @@ import { Film } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAppContext } from '../App';
 import VideoCardItem from './VideoCardItem';
+import { groupVideosIntoSeries } from '../utils/videoSeriesGrouping';
 
 // Seeded daily hash so random videos rotate daily for all visitors
 function dailySeededHash(str = '') {
@@ -21,8 +22,9 @@ export default function RandomVideosSlider() {
   const sliderRef = useRef(null);
 
   const randomVideos = useMemo(() => {
-    if (!videos || videos.length === 0) return [];
-    return [...videos]
+    const grouped = groupVideosIntoSeries(videos);
+    if (!grouped.length) return [];
+    return [...grouped]
       .sort((a, b) => dailySeededHash(String(a.id || a.title)) - dailySeededHash(String(b.id || b.title)))
       .slice(0, 6);
   }, [videos]);

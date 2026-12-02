@@ -15,6 +15,7 @@ import { createOwnershipRecord, getGameOwnership, normalizeOwnedGames } from './
 import { deriveUsernameFromAuthUser } from './utils/userUtils';
 import { getVideoCategoryPageTitle } from './constants/videoCategories';
 import { getVideoThumbnail } from './utils/videoUtils';
+import { resolveGroupedVideoById } from './utils/videoSeriesGrouping';
 import { ADS_CONFIG } from './config/ads';
 import MobileBottomNav from './components/MobileBottomNav';
 import Footer from './components/Footer';
@@ -125,7 +126,7 @@ function PageTitle({ games = [], videos = [], manga = [] }) {
       description = 'Bảng điều khiển đăng và quản lý phim trên WEB18P.';
     } else if (pathname.startsWith('/video/')) {
       const vidId = pathname.split('/').filter(Boolean)[1];
-      const currentVideo = (videos || []).find(v => v.id?.toString() === vidId?.toString());
+      const { video: currentVideo } = resolveGroupedVideoById(videos, vidId);
       if (currentVideo) {
         pageTitle = currentVideo.title || 'Chi Tiết Phim';
         description = currentVideo.description || `Xem video ${currentVideo.title || ''} chất lượng cao trên WEB18P.`;

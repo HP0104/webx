@@ -9,6 +9,7 @@ const CATEGORY_LABELS = VIDEO_CATEGORY_LABELS;
 
 import VideoCardItem from '../components/VideoCardItem';
 import RandomVideosSlider from '../components/RandomVideosSlider';
+import { groupVideosIntoSeries } from '../utils/videoSeriesGrouping';
 
 function Videos() {
   const { category } = useParams();
@@ -19,9 +20,10 @@ function Videos() {
 
   // Filter and sort videos by category and newest first
   const sortedVideos = useMemo(() => {
+    const groupedVideos = groupVideosIntoSeries(videos);
     const filtered = currentCategory === 'all'
-      ? videos
-      : videos.filter(v => {
+      ? groupedVideos
+      : groupedVideos.filter(v => {
           if (currentCategory === 'vietsub' && (v.category === 'vietsub' || v.category === 'jav')) return true;
           return v.category === currentCategory;
         });

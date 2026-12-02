@@ -5,6 +5,7 @@ import { useAppContext } from '../App';
 import { getGamePath } from '../utils/gameRoutes';
 import { matchSearch } from '../utils/searchUtils';
 import { getVideoThumbnail } from '../utils/videoUtils';
+import { groupVideosIntoSeries } from '../utils/videoSeriesGrouping';
 
 function Navbar() {
   const { user, logout, games, videos = [], manga = [] } = useAppContext();
@@ -24,8 +25,10 @@ function Navbar() {
       matchSearch(g.developer, q)
     ).map(g => ({ ...g, itemType: 'game' }));
 
-    const videoMatches = (videos || []).filter(v => 
-      matchSearch(v.title, q)
+    const groupedVideos = groupVideosIntoSeries(videos);
+    const videoMatches = groupedVideos.filter(v => 
+      matchSearch(v.title, q) ||
+      (Array.isArray(v.episodes) && v.episodes.some(ep => matchSearch(ep.title, q)))
     ).map(v => ({ ...v, itemType: 'video' }));
 
     const mangaMatches = (manga || []).filter(m => 
@@ -249,7 +252,7 @@ function Navbar() {
                 <Link
                   key={`${item.itemType}-${item.id}`}
                   className="nav-search-suggestion"
-                  to={item.itemType === 'video' ? `/video/${item.id}` : item.itemType === 'manga' ? `/manga/${item.id}` : getGamePath(item)}
+                  to={item.itemType === 'video' ? `/video/${item.id}/` : item.itemType === 'manga' ? `/manga/${item.id}/` : getGamePath(item)}
                   onClick={() => {
                     setNavSearch('');
                     setShowSuggestions(false);

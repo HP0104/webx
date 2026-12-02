@@ -3,6 +3,7 @@ import { useParams, Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useAppContext } from '../App';
 import { Play, Eye, Calendar, Tag, Film, ArrowLeft, ChevronRight, Download, Loader2, Maximize, Minimize, RotateCcw, Server, Smartphone, Layers } from 'lucide-react';
 import { toEmbedUrl, getVideoThumbnail as getVideoThumbnailFromUtils, getDownloadUrl, isDirectVideo, getAlternateEmbedUrl, isTrustedEmbedUrl } from '../utils/videoUtils';
+import { groupVideosIntoSeries, resolveGroupedVideoById } from '../utils/videoSeriesGrouping';
 import { getSafeHttpUrl } from '../utils/urlUtils';
 import { getVideoCategoryBadgeLabel } from '../constants/videoCategories';
 import ErrorReportButton from '../components/ErrorReportButton';
@@ -92,7 +93,10 @@ function VideoDetailContent() {
     setReloadKey(prev => prev + 1);
   };
 
-  const video = videos.find(v => v.id?.toString() === videoId?.toString());
+  const { video, matchedEpisodeIndex } = useMemo(
+    () => resolveGroupedVideoById(videos, videoId),
+    [videos, videoId]
+  );
   const [searchParams, setSearchParams] = useSearchParams();
 
   // Series / Episode state
@@ -103,20 +107,8 @@ function VideoDetailContent() {
   );
   const episodes = useMemo(() => (video?.isSeries && Array.isArray(video?.episodes)) ? video.episodes : [], [video]);
 
-  const [selectedEpisodeIndex, setSelectedEpisodeIndex] = useState(() => {
-    if (!video) return 0;
-    const eps = video.isSeries && Array.isArray(video.episodes) ? video.episodes : [];
-    if (!eps.length) return 0;
-    try {
-      const saved = localStorage.getItem(`web18p_last_ep_${video.id}`);
-      if (saved) {
-        const parsedSaved = parseInt(saved, 10);
-        const foundSaved = eps.findIndex(e => e.episodeNumber === parsedSaved);
-        if (foundSaved !== -1) return foundSaved;
-      }
-    } catch {}
-    return 0;
-  });
+  const [userEpisodeSelection, setUserEpisodeSelection] = useState(null);
+  const selectedEpisodeIndex = userEpisodeSelection?.videoId === videoId ? userEpisodeSelection.index : null;
 
   const epParam = searchParams.get('ep');
   const currentEpisodeIndex = useMemo(() => {
@@ -127,8 +119,15 @@ function VideoDetailContent() {
       if (foundIdx !== -1) return foundIdx;
       if (parsedNum >= 1 && parsedNum <= episodes.length) return parsedNum - 1;
     }
-    // Tự động khôi phục tập dở từ localStorage nếu selectedEpisodeIndex ban đầu chưa được set
-    if (selectedEpisodeIndex === 0 && video?.id) {
+    if (selectedEpisodeIndex !== null) {
+      return selectedEpisodeIndex < episodes.length ? selectedEpisodeIndex : 0;
+    }
+    // Nếu mở trực tiếp link URL của 1 tập lẻ thuộc bộ tự động gom, mở đúng tập đó
+    if (matchedEpisodeIndex > 0 && matchedEpisodeIndex < episodes.length) {
+      return matchedEpisodeIndex;
+    }
+    // Tự động khôi phục tập dở từ localStorage nếu chưa chọn tập cụ thể
+    if (video?.id) {
       try {
         const saved = localStorage.getItem(`web18p_last_ep_${video.id}`);
         if (saved) {
@@ -138,12 +137,12 @@ function VideoDetailContent() {
         }
       } catch {}
     }
-    return selectedEpisodeIndex < episodes.length ? selectedEpisodeIndex : 0;
-  }, [epParam, isSeries, episodes, selectedEpisodeIndex, video]);
+    return 0;
+  }, [epParam, isSeries, episodes, selectedEpisodeIndex, matchedEpisodeIndex, video]);
 
   const handleEpisodeChange = (newIndex) => {
     if (newIndex < 0 || newIndex >= episodes.length) return;
-    setSelectedEpisodeIndex(newIndex);
+    setUserEpisodeSelection({ videoId, index: newIndex });
     const targetEp = episodes[newIndex];
     const epNum = targetEp?.episodeNumber || (newIndex + 1);
     setSearchParams(prev => {
@@ -174,8 +173,10 @@ function VideoDetailContent() {
   const recommendedVideos = useMemo(() => {
     if (!video || !videos.length) return [];
 
-    // Lọc bỏ video hiện tại
-    const otherVideos = videos.filter(v => v.id.toString() !== videoId);
+    // Lọc bỏ bộ/video hiện tại và gom sẵn các bộ nhiều tập
+    const groupedVideos = groupVideosIntoSeries(videos);
+    const currentId = video.id?.toString();
+    const otherVideos = groupedVideos.filter(v => v.id?.toString() !== currentId && v.id?.toString() !== videoId);
 
     // Hàm lấy tên gốc và số tập ở cuối
     const extractInfo = (title) => {
@@ -666,7 +667,9 @@ function VideoDetailContent() {
           {/* Grid nút tập phim */}
           <div style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(76px, 1fr))',
+            gridTemplateColumns: episodes.some(ep => (ep.title || '').length > 10 && !/^tập\s*\d+$/i.test((ep.title || '').trim()))
+              ? 'repeat(auto-fill, minmax(135px, 1fr))'
+              : 'repeat(auto-fill, minmax(76px, 1fr))',
             gap: '0.6rem',
             maxHeight: '320px',
             overflowY: 'auto',
@@ -674,13 +677,14 @@ function VideoDetailContent() {
           }}>
             {episodes.map((ep, idx) => {
               const isActive = idx === currentEpisodeIndex;
+              const epButtonLabel = ep.title || `Tập ${ep.episodeNumber || idx + 1}`;
               return (
                 <button
                   key={ep.id || idx}
                   type="button"
                   onClick={() => handleEpisodeChange(idx)}
                   style={{
-                    padding: '0.65rem 0.4rem',
+                    padding: '0.65rem 0.5rem',
                     borderRadius: '6px',
                     border: isActive ? '2px solid #00d2d3' : '1px solid rgba(255, 255, 255, 0.1)',
                     backgroundColor: isActive ? 'rgba(0, 210, 211, 0.18)' : 'rgba(255, 255, 255, 0.04)',
@@ -696,11 +700,11 @@ function VideoDetailContent() {
                     boxShadow: isActive ? '0 0 12px rgba(0, 210, 211, 0.35)' : 'none',
                     transition: 'all 0.15s ease'
                   }}
-                  title={ep.title || `Tập ${idx + 1}`}
+                  title={epButtonLabel}
                 >
-                  <span style={{ fontSize: '0.82rem', display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
-                    {isActive && <Play size={10} fill="#00d2d3" />}
-                    Tập {ep.episodeNumber || idx + 1}
+                  <span style={{ fontSize: '0.8rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.25rem', textAlign: 'center', lineHeight: 1.25 }}>
+                    {isActive && <Play size={10} fill="#00d2d3" style={{ flexShrink: 0 }} />}
+                    {epButtonLabel}
                   </span>
                   {idx === episodes.length - 1 && isRecentlyUpdated && episodes.length > 1 && (
                     <span style={{
