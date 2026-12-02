@@ -56,11 +56,12 @@ jobs:
           NO_JITTER: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
           MIN_INTERVAL_HOURS: '24'
           MAX_INTERVAL_HOURS: '72'
-          MAX_LINKS_PER_RUN: '3'
+          MAX_LINKS_PER_RUN: '15'
           MAX_RUN_MINUTES: '40'
           GOFILE_TOKEN: ${{ secrets.GOFILE_TOKEN }}
           GOFILE_SCAN_ACCOUNT: 'true'
           GOFILE_LINKS: ${{ secrets.GOFILE_LINKS }}
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
 
       - name: Save Gofile Keeper schedule state
         if: always()

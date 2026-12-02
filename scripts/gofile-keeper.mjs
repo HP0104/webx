@@ -16,8 +16,9 @@ const USER_AGENT =
 
 const MIN_INTERVAL_HOURS = Math.max(1, Number(process.env.MIN_INTERVAL_HOURS || 24));
 const MAX_INTERVAL_HOURS = Math.max(MIN_INTERVAL_HOURS, Number(process.env.MAX_INTERVAL_HOURS || 72));
-const MAX_LINKS_PER_RUN = Math.max(1, Number(process.env.MAX_LINKS_PER_RUN || 3));
+const MAX_LINKS_PER_RUN = Math.max(1, Number(process.env.MAX_LINKS_PER_RUN || 15));
 const MAX_RUN_MS = Math.max(60_000, Number(process.env.MAX_RUN_MINUTES || 40) * 60_000);
+const ALERT_WEBHOOK_URL = (process.env.ALERT_WEBHOOK_URL || '').trim();
 
 const GOFILE_URL_REGEX = /https?:\/\/(?:www\.)?gofile\.io\/d\/([A-Za-z0-9_-]+)/gi;
 
@@ -591,11 +592,13 @@ async function main() {
 
   const dueTargets = targets.filter((t) => args.forceAll || now >= (state.items[t.contentId]?.nextRunAt || 0));
 
-  // Shuffle due targets randomly so download order varies every cycle
-  for (let i = dueTargets.length - 1; i > 0; i -= 1) {
-    const j = randomInt(0, i);
-    [dueTargets[i], dueTargets[j]] = [dueTargets[j], dueTargets[i]];
-  }
+  // Prioritize the oldest/most-overdue items first so large libraries rotate fairly without starvation
+  dueTargets.sort((a, b) => {
+    const aDue = state.items[a.contentId]?.nextRunAt || 0;
+    const bDue = state.items[b.contentId]?.nextRunAt || 0;
+    if (aDue !== bDue) return aDue - bDue;
+    return Math.random() - 0.5;
+  });
 
   const batch = args.forceAll ? dueTargets : dueTargets.slice(0, MAX_LINKS_PER_RUN);
 
@@ -624,6 +627,8 @@ async function main() {
   let totalBytesAll = 0;
   let successCount = 0;
   let errorCount = 0;
+  let emptyCount = 0;
+  const failedItems = [];
 
   for (const target of batch) {
     if (Date.now() - startedAt > MAX_RUN_MS) {
@@ -642,7 +647,9 @@ async function main() {
         files = await client.listAllFiles(target.contentId, target.password);
       }
       if (files.length === 0) {
-        console.log('  ! Không có file nào trong folder/link này.');
+        emptyCount += 1;
+        failedItems.push({ title: target.title, url: target.url, reason: 'Folder rỗng / file đã bị xóa hoặc không còn công khai' });
+        console.error('  ! Không có file nào trong folder/link này (có thể đã bị xóa hoặc hết hạn).');
         entry.lastStatus = 'empty';
         entry.lastBytes = 0;
       } else {
@@ -663,6 +670,7 @@ async function main() {
       console.log(`  -> Lịch chạy tiếp theo: ${new Date(entry.nextRunAt).toISOString()}`);
     } catch (err) {
       errorCount += 1;
+      failedItems.push({ title: target.title, url: target.url, reason: err.message });
       entry.lastStatus = `error: ${err.message}`;
       // Retry in 2-6 hours on transient error instead of waiting 3 days
       entry.nextRunAt = Date.now() + randomInt(2, 6) * 3600_000;
@@ -673,9 +681,28 @@ async function main() {
   }
 
   console.log(
-    `\n=== Hoàn tất: ${successCount} thành công, ${errorCount} lỗi | Tổng đã tải (stream): ${formatBytes(totalBytesAll)} ===`
+    `\n=== Hoàn tất: ${successCount} thành công, ${errorCount} lỗi, ${emptyCount} rỗng | Tổng đã tải (stream): ${formatBytes(totalBytesAll)} ===`
   );
-  if (errorCount > 0 && successCount === 0) {
+  if (failedItems.length > 0) {
+    console.error('\n=== CẢNH BÁO FILE LỖI / KHÔNG CÒN SỐNG ===');
+    for (const item of failedItems) {
+      console.error(`- ${item.title} (${item.url}): ${item.reason}`);
+    }
+    if (ALERT_WEBHOOK_URL) {
+      try {
+        const lines = failedItems.map((i) => `• **${i.title}** (${i.url}): ${i.reason}`).slice(0, 15).join('\n');
+        await fetch(ALERT_WEBHOOK_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            content: `⚠️ **Gofile Keeper Alert (${failedItems.length} file lỗi/rỗng):**\n${lines}`
+          })
+        });
+      } catch (hookErr) {
+        console.warn('[Alert] Gửi webhook thất bại:', hookErr.message);
+      }
+    }
+    // Fail the job whenever ANY dead/empty file is detected so GitHub notifies immediately
     process.exitCode = 1;
   }
 }

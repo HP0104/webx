@@ -305,9 +305,19 @@ function GofileSyncPanel({ games, onUpdateGame, onPrefillNewGame }) {
                         )}
                       </td>
                       <td style={{ padding: '0.5rem' }}>
-                        <div style={{ fontWeight: 600, color: 'var(--color-text-light)' }}>{file.name}</div>
+                        <div style={{ fontWeight: 600, color: 'var(--color-text-light)', display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                          <span>{file.name}</span>
+                          {file.isFrozen && (
+                            <span style={{ fontSize: '0.68rem', padding: '1px 6px', borderRadius: '4px', backgroundColor: 'rgba(255, 77, 79, 0.18)', color: '#ff7875', border: '1px solid rgba(255, 77, 79, 0.45)', fontWeight: 700 }}>
+                              Đang đóng băng (Frozen)
+                            </span>
+                          )}
+                        </div>
                         <div style={{ fontSize: '0.73rem', color: 'var(--color-text-muted)' }}>
-                          {formatFileSize(file.size)} •{' '}
+                          {formatFileSize(file.size)}
+                          {file.createTime > 0 && ` • Tạo: ${new Date(file.createTime * 1000).toLocaleDateString('vi-VN')}`}
+                          {` • ${Number(file.downloads || 0).toLocaleString('vi-VN')} lượt tải`}
+                          {' • '}
                           <a href={file.shareUrl} target="_blank" rel="noreferrer" style={{ color: '#66c0f4' }}>
                             {file.shareUrl}
                           </a>
