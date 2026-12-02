@@ -18,6 +18,8 @@ const MIN_INTERVAL_HOURS = Math.max(1, Number(process.env.MIN_INTERVAL_HOURS || 
 const MAX_INTERVAL_HOURS = Math.max(MIN_INTERVAL_HOURS, Number(process.env.MAX_INTERVAL_HOURS || 72));
 const MAX_LINKS_PER_RUN = Math.max(1, Number(process.env.MAX_LINKS_PER_RUN || 15));
 const MAX_RUN_MS = Math.max(60_000, Number(process.env.MAX_RUN_MINUTES || 40) * 60_000);
+const ACCOUNT_SCAN_INTERVAL_HOURS = Math.max(1, Number(process.env.ACCOUNT_SCAN_INTERVAL_HOURS || 12));
+const ALERT_COOLDOWN_HOURS = Math.max(1, Number(process.env.ALERT_COOLDOWN_HOURS || 24));
 const ALERT_WEBHOOK_URL = (process.env.ALERT_WEBHOOK_URL || '').trim();
 
 const GOFILE_URL_REGEX = /https?:\/\/(?:www\.)?gofile\.io\/d\/([A-Za-z0-9_-]+)/gi;
@@ -243,17 +245,47 @@ async function discoverTargets(cliLinks) {
   return Array.from(targets.values());
 }
 
+async function fetchWithRetry(url, options = {}, { retries = 3, label = url } = {}) {
+  let lastError = null;
+  for (let attempt = 1; attempt <= retries; attempt += 1) {
+    try {
+      const res = await fetch(url, options);
+      if ([429, 500, 502, 503, 504].includes(res.status) && attempt < retries) {
+        const waitMs = Math.min(20_000, attempt * 3000 + randomInt(400, 1500));
+        console.warn(`[Retry ${attempt}/${retries}] ${label} -> HTTP ${res.status}, chờ ${waitMs}ms...`);
+        await sleep(waitMs);
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastError = err;
+      if (attempt < retries) {
+        const waitMs = Math.min(20_000, attempt * 2500 + randomInt(400, 1500));
+        console.warn(`[Retry ${attempt}/${retries}] ${label} -> ${err.message}, chờ ${waitMs}ms...`);
+        await sleep(waitMs);
+      }
+    }
+  }
+  throw lastError || new Error(`Request thất bại sau ${retries} lần thử: ${label}`);
+}
+
 async function loadState() {
   try {
     const raw = await fs.readFile(STATE_FILE, 'utf8');
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === 'object' && parsed.items && typeof parsed.items === 'object') {
-      return parsed;
+      return {
+        version: 1,
+        items: parsed.items,
+        alerts: parsed.alerts && typeof parsed.alerts === 'object' ? parsed.alerts : {},
+        accountScanAt: Number(parsed.accountScanAt || 0),
+        accountFiles: Array.isArray(parsed.accountFiles) ? parsed.accountFiles : []
+      };
     }
   } catch {
     // Missing or invalid state file starts fresh
   }
-  return { version: 1, items: {} };
+  return { version: 1, items: {}, alerts: {}, accountScanAt: 0, accountFiles: [] };
 }
 
 async function saveState(state) {
@@ -261,17 +293,19 @@ async function saveState(state) {
 }
 
 async function createGofileClient({ forceGuest = false } = {}) {
-  const wtRes = await fetch('https://gofile.io/js/wt.obf.js', {
+  const wtRes = await fetchWithRetry('https://gofile.io/js/wt.obf.js', {
     headers: { 'User-Agent': USER_AGENT }
-  });
+  }, { label: 'wt.obf.js' });
   if (!wtRes.ok) {
     throw new Error(`Không tải được wt.obf.js (HTTP ${wtRes.status})`);
   }
   const wtCode = await wtRes.text();
 
   const sandbox = {
-    navigator: { userAgent: USER_AGENT, language: 'en-US' },
+    navigator: { userAgent: USER_AGENT, language: 'en-US', webdriver: false },
     location: { hostname: 'gofile.io', protocol: 'https:', href: 'https://gofile.io/' },
+    document: { cookie: '' },
+    performance: { now: () => Date.now() },
     crypto: crypto.webcrypto,
     TextEncoder,
     Uint8Array,
@@ -293,14 +327,14 @@ async function createGofileClient({ forceGuest = false } = {}) {
 
   let token = forceGuest ? '' : (process.env.GOFILE_TOKEN || '').trim();
   if (!token) {
-    const accRes = await fetch('https://api.gofile.io/accounts', {
+    const accRes = await fetchWithRetry('https://api.gofile.io/accounts', {
       method: 'POST',
       headers: {
         'User-Agent': USER_AGENT,
         Origin: 'https://gofile.io',
         Referer: 'https://gofile.io/'
       }
-    });
+    }, { label: 'POST /accounts' });
     const accJson = await accRes.json();
     if (!accRes.ok || accJson.status !== 'ok' || !accJson.data?.token) {
       throw new Error(`Tạo guest token thất bại: ${accJson?.status || accRes.status}`);
@@ -317,14 +351,14 @@ async function createGofileClient({ forceGuest = false } = {}) {
       return sandbox.generateWT(token);
     },
     async getAccountRoot() {
-      const res = await fetch('https://api.gofile.io/accounts/website', {
+      const res = await fetchWithRetry('https://api.gofile.io/accounts/website', {
         headers: {
           Authorization: `Bearer ${token}`,
           'User-Agent': USER_AGENT,
           Origin: 'https://gofile.io',
           Referer: 'https://gofile.io/'
         }
-      });
+      }, { label: 'accounts/website' });
       const json = await res.json();
       if (!res.ok || json.status !== 'ok') {
         throw new Error(`Lấy thông tin account thất bại: ${json?.status || res.status}`);
@@ -343,7 +377,7 @@ async function createGofileClient({ forceGuest = false } = {}) {
         query.set('password', sha256Hex(password));
       }
 
-      const res = await fetch(`https://api.gofile.io/contents/${encodeURIComponent(contentId)}?${query}`, {
+      const res = await fetchWithRetry(`https://api.gofile.io/contents/${encodeURIComponent(contentId)}?${query}`, {
         headers: {
           Authorization: `Bearer ${token}`,
           'X-Website-Token': wt,
@@ -352,7 +386,7 @@ async function createGofileClient({ forceGuest = false } = {}) {
           Origin: 'https://gofile.io',
           Referer: 'https://gofile.io/'
         }
-      });
+      }, { label: `contents/${contentId}` });
 
       const json = await res.json().catch(() => null);
       if (!res.ok || json?.status !== 'ok') {
@@ -488,13 +522,13 @@ async function createGofileClient({ forceGuest = false } = {}) {
     },
     async streamDiscardDownload(file) {
       const startedAt = Date.now();
-      const res = await fetch(file.link, {
+      const res = await fetchWithRetry(file.link, {
         headers: {
           Cookie: `accountToken=${token}`,
           'User-Agent': USER_AGENT,
           Referer: 'https://gofile.io/'
         }
-      });
+      }, { label: `download ${file.name}` });
 
       if (!res.ok || !res.body) {
         throw new Error(`Download HTTP ${res.status} cho file ${file.name}`);
@@ -535,22 +569,38 @@ async function main() {
   const state = await loadState();
   const targets = await discoverTargets(args.links);
 
-  // If GOFILE_TOKEN is set (and GOFILE_SCAN_ACCOUNT !== 'false'), use it ONLY to list public files in the Gofile account;
-  // actual downloads always use a separate anonymous guest token so owner token is never used for bulk downloading.
+  // If GOFILE_TOKEN is set (and GOFILE_SCAN_ACCOUNT !== 'false'), scan owner root only once every ACCOUNT_SCAN_INTERVAL_HOURS
+  // (or on forceAll / empty cache) so owner token is never queried redundantly on every scheduled run;
+  // actual downloads always use a separate anonymous guest token.
   const shouldScanAccount = Boolean((process.env.GOFILE_TOKEN || '').trim()) && process.env.GOFILE_SCAN_ACCOUNT !== 'false';
   if (shouldScanAccount && args.links.length === 0) {
-    const accountClient = await createGofileClient({ forceGuest: false });
-    const rootId = await accountClient.getAccountRoot();
-    if (rootId) {
-      const existingFolderIds = new Set(targets.map((t) => t.contentId));
-      const accountFiles = await accountClient.getAccountFiles(rootId);
-      let addedCount = 0;
-      for (const fileTarget of accountFiles) {
-        if (!existingFolderIds.has(fileTarget.parentFolderId) && !targets.some((t) => t.contentId === fileTarget.contentId)) {
-          targets.push(fileTarget);
-          addedCount += 1;
-        }
+    const cacheAgeMs = now - (state.accountScanAt || 0);
+    const cacheFresh = state.accountFiles.length > 0 && cacheAgeMs < ACCOUNT_SCAN_INTERVAL_HOURS * 3600_000 && !args.forceAll;
+    let accountFiles = state.accountFiles;
+
+    if (!cacheFresh) {
+      const accountClient = await createGofileClient({ forceGuest: false });
+      const rootId = await accountClient.getAccountRoot();
+      if (rootId) {
+        accountFiles = await accountClient.getAccountFiles(rootId);
+        state.accountFiles = accountFiles;
+        state.accountScanAt = now;
       }
+    } else {
+      console.log(
+        `[Discovery] Dùng cache danh sách tài khoản Gofile (${accountFiles.length} file, quét cách đây ${(cacheAgeMs / 3600_000).toFixed(1)}h).`
+      );
+    }
+
+    const existingFolderIds = new Set(targets.map((t) => t.contentId));
+    let addedCount = 0;
+    for (const fileTarget of accountFiles) {
+      if (!existingFolderIds.has(fileTarget.parentFolderId) && !targets.some((t) => t.contentId === fileTarget.contentId)) {
+        targets.push(fileTarget);
+        addedCount += 1;
+      }
+    }
+    if (!cacheFresh) {
       console.log(`[Discovery] Quét tài khoản Gofile -> tìm thấy ${accountFiles.length} file public (thêm ${addedCount} file vào lịch).`);
     }
   }
@@ -630,10 +680,17 @@ async function main() {
   let emptyCount = 0;
   const failedItems = [];
 
-  for (const target of batch) {
+  for (let tIdx = 0; tIdx < batch.length; tIdx += 1) {
+    const target = batch[tIdx];
     if (Date.now() - startedAt > MAX_RUN_MS) {
-      console.warn('[Budget] Gần hết thời gian chạy tối đa cho phép, các link còn lại sẽ chạy ở giờ sau.');
+      console.warn('[Budget] Gần hết thời gian chạy tối đa cho phép, các link còn lại sẽ chạy ở lượt sau.');
       break;
+    }
+
+    if (tIdx > 0 && !args.noJitter) {
+      const pauseSec = randomInt(5, 14);
+      console.log(`[Pace] Nghỉ ${pauseSec}s trước khi chuyển sang link tiếp theo...`);
+      await sleep(pauseSec * 1000);
     }
 
     console.log(`\n[Process] ${target.title} -> ${target.url}`);
@@ -648,29 +705,55 @@ async function main() {
       }
       if (files.length === 0) {
         emptyCount += 1;
-        failedItems.push({ title: target.title, url: target.url, reason: 'Folder rỗng / file đã bị xóa hoặc không còn công khai' });
+        failedItems.push({
+          key: `empty:${target.contentId}`,
+          title: target.title,
+          url: target.url,
+          reason: 'Folder rỗng / file đã bị xóa hoặc không còn công khai'
+        });
         console.error('  ! Không có file nào trong folder/link này (có thể đã bị xóa hoặc hết hạn).');
         entry.lastStatus = 'empty';
         entry.lastBytes = 0;
+        entry.lastRunAt = Date.now();
+        entry.nextRunAt = scheduleNextRunMs(Date.now());
       } else {
         let linkBytes = 0;
-        for (const file of files) {
+        let hitBudgetMidFolder = false;
+        for (let fIdx = 0; fIdx < files.length; fIdx += 1) {
           if (Date.now() - startedAt > MAX_RUN_MS) {
-            throw new Error('Hết thời gian chạy của lượt hiện tại');
+            hitBudgetMidFolder = true;
+            console.warn(
+              `  [Budget] Hết thời gian ở file ${fIdx + 1}/${files.length} của ${target.title} -> tạm hoãn sang lượt sau (không báo lỗi chết).`
+            );
+            break;
           }
-          linkBytes += await client.streamDiscardDownload(file);
+          if (fIdx > 0 && !args.noJitter) {
+            await sleep(randomInt(3000, 7000));
+          }
+          linkBytes += await client.streamDiscardDownload(files[fIdx]);
         }
         totalBytesAll += linkBytes;
-        entry.lastStatus = 'ok';
         entry.lastBytes = linkBytes;
-        successCount += 1;
+        entry.lastRunAt = Date.now();
+        if (hitBudgetMidFolder) {
+          entry.lastStatus = 'partial';
+          // Defer 4-8 hours so remaining overdue targets run first without starvation
+          entry.nextRunAt = Date.now() + randomInt(4, 8) * 3600_000;
+        } else {
+          entry.lastStatus = 'ok';
+          entry.nextRunAt = scheduleNextRunMs(Date.now());
+          successCount += 1;
+        }
       }
-      entry.lastRunAt = Date.now();
-      entry.nextRunAt = scheduleNextRunMs(Date.now());
       console.log(`  -> Lịch chạy tiếp theo: ${new Date(entry.nextRunAt).toISOString()}`);
     } catch (err) {
       errorCount += 1;
-      failedItems.push({ title: target.title, url: target.url, reason: err.message });
+      failedItems.push({
+        key: `error:${target.contentId}`,
+        title: target.title,
+        url: target.url,
+        reason: err.message
+      });
       entry.lastStatus = `error: ${err.message}`;
       // Retry in 2-6 hours on transient error instead of waiting 3 days
       entry.nextRunAt = Date.now() + randomInt(2, 6) * 3600_000;
@@ -684,26 +767,42 @@ async function main() {
     `\n=== Hoàn tất: ${successCount} thành công, ${errorCount} lỗi, ${emptyCount} rỗng | Tổng đã tải (stream): ${formatBytes(totalBytesAll)} ===`
   );
   if (failedItems.length > 0) {
+    const alertNow = Date.now();
+    const unnotifiedAlerts = failedItems.filter((item) => {
+      const lastSent = Number(state.alerts?.[item.key] || 0);
+      return alertNow - lastSent >= ALERT_COOLDOWN_HOURS * 3600_000;
+    });
+
     console.error('\n=== CẢNH BÁO FILE LỖI / KHÔNG CÒN SỐNG ===');
     for (const item of failedItems) {
       console.error(`- ${item.title} (${item.url}): ${item.reason}`);
     }
-    if (ALERT_WEBHOOK_URL) {
-      try {
-        const lines = failedItems.map((i) => `• **${i.title}** (${i.url}): ${i.reason}`).slice(0, 15).join('\n');
-        await fetch(ALERT_WEBHOOK_URL, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            content: `⚠️ **Gofile Keeper Alert (${failedItems.length} file lỗi/rỗng):**\n${lines}`
-          })
-        });
-      } catch (hookErr) {
-        console.warn('[Alert] Gửi webhook thất bại:', hookErr.message);
+
+    if (unnotifiedAlerts.length > 0) {
+      for (const item of unnotifiedAlerts) {
+        state.alerts[item.key] = alertNow;
       }
+      await saveState(state);
+
+      if (ALERT_WEBHOOK_URL) {
+        try {
+          const lines = unnotifiedAlerts.map((i) => `• **${i.title}** (${i.url}): ${i.reason}`).slice(0, 15).join('\n');
+          await fetch(ALERT_WEBHOOK_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              content: `⚠️ **Gofile Keeper Alert (${unnotifiedAlerts.length} file lỗi/rỗng):**\n${lines}`
+            })
+          });
+        } catch (hookErr) {
+          console.warn('[Alert] Gửi webhook thất bại:', hookErr.message);
+        }
+      }
+      // Fail the job only for newly alerted issues (with 24h cooldown) to prevent hourly email spam
+      process.exitCode = 1;
+    } else {
+      console.log(`[Alert] Đã báo ${failedItems.length} lỗi này trong ${ALERT_COOLDOWN_HOURS}h gần đây -> tạm ẩn email lặp.`);
     }
-    // Fail the job whenever ANY dead/empty file is detected so GitHub notifies immediately
-    process.exitCode = 1;
   }
 }
 

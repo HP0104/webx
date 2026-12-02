@@ -2,10 +2,9 @@ name: Gofile Keeper Bot
 
 on:
   schedule:
-    # Chạy kiểm tra mỗi giờ (phút 17 để tránh cao điểm :00);
-    # Script sẽ tự chọn ngẫu nhiên từng link với chu kỳ 1-3 ngày (24h-72h)
-    # nên mỗi link sẽ được tải vào một giờ ngẫu nhiên trong ngày.
-    - cron: '17 * * * *'
+    # Chạy 6 lần/ngày (mỗi 4 tiếng ở phút 17) để giãn tần suất gọi API tài khoản chính
+    # mà vẫn bảo đảm mọi link đều được giữ sống trong chu kỳ 24h-72h.
+    - cron: '17 */4 * * *'
   workflow_dispatch:
     inputs:
       force_all:
@@ -58,6 +57,8 @@ jobs:
           MAX_INTERVAL_HOURS: '72'
           MAX_LINKS_PER_RUN: '15'
           MAX_RUN_MINUTES: '40'
+          ACCOUNT_SCAN_INTERVAL_HOURS: '12'
+          ALERT_COOLDOWN_HOURS: '24'
           GOFILE_TOKEN: ${{ secrets.GOFILE_TOKEN }}
           GOFILE_SCAN_ACCOUNT: 'true'
           GOFILE_LINKS: ${{ secrets.GOFILE_LINKS }}
