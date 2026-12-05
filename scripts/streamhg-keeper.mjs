@@ -357,7 +357,7 @@ async function runKeepAliveInBrowser(browserBin, fileCode, embedUrls) {
       headers: { Referer: 'https://web18p.xyz/' }
     });
 
-    let finalPlayback = { maxTime: 0, hlsHits: 0, segmentHits: 0, viewBeaconHit: false, domainUsed: '' };
+    let finalPlayback = { maxTime: 0, hlsHits: 0, segmentHits: 0, viewBeaconHit: false, tempUnavailable: false, domainUsed: '' };
 
     for (const url of embedUrls) {
       mediaHits.length = 0;
@@ -417,11 +417,29 @@ async function runKeepAliveInBrowser(browserBin, fileCode, embedUrls) {
         hlsHits: mediaHits.length,
         segmentHits,
         viewBeaconHit,
+        tempUnavailable: false,
         domainUsed: url
       };
 
       // Stop only once playback actually progressed or view beacon/segments were fetched
       if (maxTime >= 3 || viewBeaconHit || segmentHits >= 2) break;
+
+      // Check /d/<code> once to detect StreamHG-side "Video temporarily not available" without wasting time on mirrors
+      try {
+        const dlUrl = url.replace(/\/e\/([^/?#]+)/, '/d/$1');
+        await send('Page.navigate', { url: dlUrl });
+        await sleep(3500);
+        const dlEval = await send('Runtime.evaluate', {
+          expression: `String(document.body?.innerText || '')`,
+          returnByValue: true
+        });
+        if (/temporarily not available|file was deleted|file not found/i.test(dlEval?.result?.value || '')) {
+          finalPlayback.tempUnavailable = true;
+          break;
+        }
+      } catch {
+        // ignore check failure and try next mirror
+      }
     }
 
     return finalPlayback;
@@ -633,13 +651,14 @@ async function main() {
         try {
           const playRes = await runKeepAliveInBrowser(browserBin, target.code, embedUrls);
           console.log(
-            `  -> Trình duyệt chạy xong: currentTime=${playRes.maxTime.toFixed(1)}s | hlsHits=${playRes.hlsHits} | segs=${playRes.segmentHits} | view=${playRes.viewBeaconHit} | url=${playRes.domainUsed}`
+            `  -> Trình duyệt chạy xong: currentTime=${playRes.maxTime.toFixed(1)}s | hlsHits=${playRes.hlsHits} | segs=${playRes.segmentHits} | view=${playRes.viewBeaconHit}${playRes.tempUnavailable ? ' | upstream=Video temporarily not available' : ''} | url=${playRes.domainUsed}`
           );
           state.items[target.code] = {
             ...(state.items[target.code] || {}),
             lastKeepAliveAttemptAt: Date.now(),
             lastPlaybackMaxTime: playRes.maxTime,
             lastHlsHits: playRes.hlsHits,
+            lastTempUnavailable: Boolean(playRes.tempUnavailable),
             lastDownloadBefore: target.lastDownloadBefore
           };
           processed.push(target);
@@ -677,9 +696,13 @@ async function main() {
             lastDownloadAfter: afterLastDl
           };
           if (!renewed && p.inactiveDays >= ALERT_INACTIVE_DAYS) {
+            const isTempDown = Boolean(state.items[p.code]?.lastTempUnavailable);
             failedKeepAlive.push({
               ...p,
-              reason: `Đã quá ${Math.floor(p.inactiveDays)} ngày nhưng bot giữ sống chưa làm mới được file_last_download/views (vẫn "${afterLastDl}", views=${afterViews})`
+              tempUnavailable: isTempDown,
+              reason: isTempDown
+                ? `Server StreamHG tạm báo "Video temporarily not available" (tự thử lại ở lượt sau, views=${afterViews})`
+                : `Đã quá ${Math.floor(p.inactiveDays)} ngày nhưng bot giữ sống chưa làm mới được file_last_download/views (vẫn "${afterLastDl}", views=${afterViews})`
             });
           }
         }
@@ -698,6 +721,7 @@ async function main() {
   };
 
   const alertsToSend = [];
+  const failedCodes = new Set(failedKeepAlive.map((f) => f.code));
   for (const d of deadItems) {
     const k = `dead:${d.code}`;
     if (shouldNotify(k, DEAD_ALERT_COOLDOWN_HOURS)) {
@@ -705,11 +729,12 @@ async function main() {
     }
   }
   for (const u of urgentItems) {
-    // Only alert if keepalive hasn't already renewed it on this run
+    // Only alert if keepalive hasn't already renewed it on this run or already queued in failedKeepAlive
     const latestRenewed = state.items[u.code]?.renewed && state.items[u.code]?.lastVerifiedAt >= startedAt;
-    if (latestRenewed) continue;
+    if (latestRenewed || failedCodes.has(u.code)) continue;
+    const isTempDown = Boolean(state.items[u.code]?.lastTempUnavailable);
     const k = `urgent:${u.code}`;
-    if (shouldNotify(k)) {
+    if (shouldNotify(k, isTempDown ? DEAD_ALERT_COOLDOWN_HOURS : ALERT_COOLDOWN_HOURS)) {
       alertsToSend.push({
         key: k,
         line: `[SẮP XÓA ~${u.daysLeft}d] ${u.title} (${u.code}) - không view ${u.inactiveDays} ngày (lần cuối: ${u.lastDownload})`
@@ -718,7 +743,7 @@ async function main() {
   }
   for (const f of failedKeepAlive) {
     const k = `keepfail:${f.code}`;
-    if (shouldNotify(k)) {
+    if (shouldNotify(k, f.tempUnavailable ? DEAD_ALERT_COOLDOWN_HOURS : ALERT_COOLDOWN_HOURS)) {
       alertsToSend.push({ key: k, line: `[GIỮ SỐNG LỖI] ${f.title} (${f.code}) - ${f.reason}` });
     }
   }
