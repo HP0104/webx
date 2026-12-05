@@ -368,29 +368,7 @@ async function runKeepAliveInBrowser(browserBin, fileCode, embedUrls) {
 
       const started = Date.now();
       let maxTime = 0;
-      let clickedToWake = false;
       while (Date.now() - started < PLAY_WAIT_MS) {
-        const preEval = await send('Runtime.evaluate', {
-          expression: `(() => {
-            const jwState = String(window.jwplayer?.().getState?.() || '');
-            return JSON.stringify({ jwState });
-          })()`,
-          returnByValue: true
-        });
-        let preState = '';
-        try {
-          preState = JSON.parse(preEval?.result?.value || '{}').jwState || '';
-        } catch {
-          preState = '';
-        }
-
-        // Only click once if the player is still idle (avoid toggling pause while playing/buffering)
-        if (!clickedToWake && (preState === 'idle' || preState === '')) {
-          clickedToWake = true;
-          await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 400, y: 300, button: 'left', clickCount: 1 });
-          await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 400, y: 300, button: 'left', clickCount: 1 });
-        }
-
         await send('Runtime.evaluate', {
           expression: `(() => {
             try {
