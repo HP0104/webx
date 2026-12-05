@@ -13,7 +13,7 @@ const STATE_FILE = path.resolve(rootDir, process.env.STREAMHG_STATE_FILE || '.st
 const ALERT_WEBHOOK_URL = (process.env.ALERT_WEBHOOK_URL || '').trim();
 
 const STREAMHG_API_BASES = ['https://streamhgapi.com/api', 'https://streamhg.com/api'];
-const EMBED_FALLBACK_DOMAINS = ['hgcloud.to', 'audinifer.com', 'hanerix.com', 'vibuxer.com'];
+const EMBED_FALLBACK_DOMAINS = ['hgcloud.to', 'vibuxer.com'];
 
 const INACTIVE_DELETE_DAYS = Math.max(30, Number(process.env.INACTIVE_DELETE_DAYS || 120));
 const KEEP_ALIVE_AFTER_DAYS = Math.max(1, Number(process.env.KEEP_ALIVE_AFTER_DAYS || 60));
@@ -21,7 +21,8 @@ const ALERT_INACTIVE_DAYS = Math.max(KEEP_ALIVE_AFTER_DAYS, Number(process.env.A
 const MAX_KEEPALIVE_PER_RUN = Math.max(1, Number(process.env.MAX_KEEPALIVE_PER_RUN || 12));
 const KEEP_ALIVE_COOLDOWN_HOURS = Math.max(1, Number(process.env.KEEP_ALIVE_COOLDOWN_HOURS || 48));
 const ALERT_COOLDOWN_HOURS = Math.max(1, Number(process.env.ALERT_COOLDOWN_HOURS || 24));
-const PLAY_WAIT_MS = Math.max(8000, Number(process.env.PLAY_WAIT_MS || 22000));
+const DEAD_ALERT_COOLDOWN_HOURS = Math.max(ALERT_COOLDOWN_HOURS, Number(process.env.DEAD_ALERT_COOLDOWN_HOURS || 168));
+const PLAY_WAIT_MS = Math.max(8000, Number(process.env.PLAY_WAIT_MS || 28000));
 const MAX_RUN_MS = Math.max(60_000, Number(process.env.MAX_RUN_MINUTES || 30) * 60_000);
 
 const USER_AGENT =
@@ -247,7 +248,7 @@ async function resolveEmbedCandidates(fileCode, accountLink) {
     const url = `https://${domain}/e/${fileCode}`;
     if (!candidates.includes(url)) candidates.push(url);
   }
-  return candidates;
+  return candidates.slice(0, 2);
 }
 
 async function runKeepAliveInBrowser(browserBin, fileCode, embedUrls) {
@@ -298,6 +299,8 @@ async function runKeepAliveInBrowser(browserBin, fileCode, embedUrls) {
     let seq = 1;
     const pending = new Map();
     const mediaHits = [];
+    let segmentHits = 0;
+    let viewBeaconHit = false;
 
     ws.onmessage = (ev) => {
       try {
@@ -310,8 +313,16 @@ async function runKeepAliveInBrowser(browserBin, fileCode, embedUrls) {
         } else if (msg.method === 'Network.responseReceived') {
           const u = msg.params?.response?.url || '';
           const st = msg.params?.response?.status || 0;
-          if (st >= 200 && st < 400 && (/m3u8|\.ts(?:\?|$)|\.m4s|master\.txt/i.test(u))) {
-            mediaHits.push(u);
+          if (st >= 200 && st < 400) {
+            if (/m3u8|\.ts(?:\?|$)|\.m4s|master\.txt/i.test(u)) {
+              mediaHits.push(u);
+            }
+            if (/\.ts(?:\?|$)|\.m4s/i.test(u)) {
+              segmentHits += 1;
+            }
+            if (/\/dl\?[^#]*op=view/i.test(u)) {
+              viewBeaconHit = true;
+            }
           }
         }
       } catch {
@@ -346,32 +357,59 @@ async function runKeepAliveInBrowser(browserBin, fileCode, embedUrls) {
       headers: { Referer: 'https://web18p.xyz/' }
     });
 
-    let finalPlayback = { maxTime: 0, hlsHits: 0, domainUsed: '' };
+    let finalPlayback = { maxTime: 0, hlsHits: 0, segmentHits: 0, viewBeaconHit: false, domainUsed: '' };
 
     for (const url of embedUrls) {
       mediaHits.length = 0;
+      segmentHits = 0;
+      viewBeaconHit = false;
       await send('Page.navigate', { url });
-      await sleep(4500);
+      await sleep(5000);
 
       const started = Date.now();
       let maxTime = 0;
+      let clickedToWake = false;
       while (Date.now() - started < PLAY_WAIT_MS) {
-        // Click player center & trigger jwplayer/video play to dismiss popunder overlays
-        await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 400, y: 300, button: 'left', clickCount: 1 });
-        await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 400, y: 300, button: 'left', clickCount: 1 });
+        const preEval = await send('Runtime.evaluate', {
+          expression: `(() => {
+            const jwState = String(window.jwplayer?.().getState?.() || '');
+            return JSON.stringify({ jwState });
+          })()`,
+          returnByValue: true
+        });
+        let preState = '';
+        try {
+          preState = JSON.parse(preEval?.result?.value || '{}').jwState || '';
+        } catch {
+          preState = '';
+        }
+
+        // Only click once if the player is still idle (avoid toggling pause while playing/buffering)
+        if (!clickedToWake && (preState === 'idle' || preState === '')) {
+          clickedToWake = true;
+          await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 400, y: 300, button: 'left', clickCount: 1 });
+          await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 400, y: 300, button: 'left', clickCount: 1 });
+        }
+
         await send('Runtime.evaluate', {
           expression: `(() => {
             try {
               if (window.jwplayer) {
                 const p = window.jwplayer();
-                if (p && p.getState && p.getState() !== 'playing') {
+                const st = String(p?.getState?.() || '');
+                if (p && (st === 'idle' || st === 'paused')) {
                   p.setMute?.(true);
                   p.play?.(true);
                 }
               }
             } catch {}
             document.querySelectorAll('video').forEach(v => {
-              try { v.muted = true; v.play?.().catch(() => {}); } catch {}
+              try {
+                if (v.paused && (!window.jwplayer || window.jwplayer?.().getState?.() !== 'buffering')) {
+                  v.muted = true;
+                  v.play?.().catch(() => {});
+                }
+              } catch {}
             });
           })()`
         });
@@ -390,7 +428,7 @@ async function runKeepAliveInBrowser(browserBin, fileCode, embedUrls) {
         try {
           const parsed = JSON.parse(stateEval?.result?.value || '{}');
           if (parsed.t > maxTime) maxTime = parsed.t;
-          if (maxTime >= 5 && mediaHits.length >= 2) break;
+          if (maxTime >= 5 && (viewBeaconHit || segmentHits >= 2)) break;
         } catch {
           // ignore
         }
@@ -399,11 +437,13 @@ async function runKeepAliveInBrowser(browserBin, fileCode, embedUrls) {
       finalPlayback = {
         maxTime,
         hlsHits: mediaHits.length,
+        segmentHits,
+        viewBeaconHit,
         domainUsed: url
       };
 
-      // Stop on first embed URL that loaded HLS manifests/segments or played forward
-      if (maxTime > 0 || mediaHits.length > 0) break;
+      // Stop only once playback actually progressed or view beacon/segments were fetched
+      if (maxTime >= 3 || viewBeaconHit || segmentHits >= 2) break;
     }
 
     return finalPlayback;
@@ -513,13 +553,29 @@ async function main() {
     }
 
     const lastActivityStr = info.file_last_download || info.file_created || accMeta?.uploaded;
-    const lastActivityMs = parseStreamHgUtc(lastActivityStr) || now;
-    const inactiveDays = Math.max(0, (now - lastActivityMs) / 86_400_000);
-    const daysLeft = INACTIVE_DELETE_DAYS - inactiveDays;
+    const apiLastActivityMs = parseStreamHgUtc(lastActivityStr) || now;
+    const currentViews = Number(info.file_views || 0);
 
     const entry = state.items[code] || {};
+    const prevKnownViews = Number(entry.lastKnownViews);
+    let renewedAtMs = Number(entry.lastRenewedAt || (entry.renewed ? entry.lastVerifiedAt : 0) || 0);
+    // StreamHG embeds increment file_views without immediately updating file_last_download
+    if (Number.isFinite(prevKnownViews) && currentViews > prevKnownViews) {
+      renewedAtMs = Math.max(renewedAtMs, now);
+    }
+    state.items[code] = {
+      ...entry,
+      lastKnownViews: currentViews,
+      ...(renewedAtMs > 0 ? { lastRenewedAt: renewedAtMs } : {})
+    };
+
+    const effectiveLastMs = Math.max(apiLastActivityMs, renewedAtMs);
+    const inactiveDays = Math.max(0, (now - effectiveLastMs) / 86_400_000);
+    const daysLeft = INACTIVE_DELETE_DAYS - inactiveDays;
+
     const lastAttemptMs = Number(entry.lastKeepAliveAttemptAt || 0);
-    const inKeepAliveCooldown = now - lastAttemptMs < KEEP_ALIVE_COOLDOWN_HOURS * 3600_000;
+    const cooldownHours = entry.renewed === false ? Math.min(KEEP_ALIVE_COOLDOWN_HOURS, 6) : KEEP_ALIVE_COOLDOWN_HOURS;
+    const inKeepAliveCooldown = now - lastAttemptMs < cooldownHours * 3600_000;
 
     if (args.testCode === code || (inactiveDays >= args.keepAliveAfterDays && !inKeepAliveCooldown)) {
       dueKeepAlive.push({
@@ -528,7 +584,7 @@ async function main() {
         inactiveDays,
         daysLeft,
         lastDownloadBefore: info.file_last_download || '',
-        viewsBefore: Number(info.file_views || 0),
+        viewsBefore: currentViews,
         accountLink: accMeta?.link || ''
       });
     }
@@ -556,8 +612,9 @@ async function main() {
       const info = infoMap.get(code);
       if (!info || Number(info.status) !== 200) return null;
       const lastStr = info.file_last_download || info.file_created;
-      const lastMs = parseStreamHgUtc(lastStr);
-      const inactiveDays = lastMs ? (now - lastMs) / 86_400_000 : 0;
+      const apiMs = parseStreamHgUtc(lastStr);
+      const effectiveMs = Math.max(apiMs, Number(state.items[code]?.lastRenewedAt || 0));
+      const inactiveDays = effectiveMs ? (now - effectiveMs) / 86_400_000 : 0;
       return { code, title: info.file_title || code, inactiveDays, views: info.file_views, lastStr };
     })
     .filter(Boolean)
@@ -598,9 +655,10 @@ async function main() {
         try {
           const playRes = await runKeepAliveInBrowser(browserBin, target.code, embedUrls);
           console.log(
-            `  -> Trình duyệt chạy xong: currentTime=${playRes.maxTime.toFixed(1)}s | hlsHits=${playRes.hlsHits} | url=${playRes.domainUsed}`
+            `  -> Trình duyệt chạy xong: currentTime=${playRes.maxTime.toFixed(1)}s | hlsHits=${playRes.hlsHits} | segs=${playRes.segmentHits} | view=${playRes.viewBeaconHit} | url=${playRes.domainUsed}`
           );
           state.items[target.code] = {
+            ...(state.items[target.code] || {}),
             lastKeepAliveAttemptAt: Date.now(),
             lastPlaybackMaxTime: playRes.maxTime,
             lastHlsHits: playRes.hlsHits,
@@ -636,12 +694,14 @@ async function main() {
             ...(state.items[p.code] || {}),
             lastVerifiedAt: Date.now(),
             renewed,
+            lastKnownViews: afterViews,
+            ...(renewed ? { lastRenewedAt: Date.now() } : {}),
             lastDownloadAfter: afterLastDl
           };
           if (!renewed && p.inactiveDays >= ALERT_INACTIVE_DAYS) {
             failedKeepAlive.push({
               ...p,
-              reason: `Đã quá ${Math.floor(p.inactiveDays)} ngày nhưng bot giữ sống chưa làm mới được file_last_download (vẫn "${afterLastDl}")`
+              reason: `Đã quá ${Math.floor(p.inactiveDays)} ngày nhưng bot giữ sống chưa làm mới được file_last_download/views (vẫn "${afterLastDl}", views=${afterViews})`
             });
           }
         }
@@ -654,15 +714,15 @@ async function main() {
   await saveState(state);
 
   // Filter alerts with cooldown so existing dead/urgent files don't spam every run
-  const shouldNotify = (alertKey) => {
+  const shouldNotify = (alertKey, cooldownHours = ALERT_COOLDOWN_HOURS) => {
     const prev = Number(state.alerts[alertKey] || 0);
-    return now - prev >= ALERT_COOLDOWN_HOURS * 3600_000;
+    return now - prev >= cooldownHours * 3600_000;
   };
 
   const alertsToSend = [];
   for (const d of deadItems) {
     const k = `dead:${d.code}`;
-    if (shouldNotify(k)) {
+    if (shouldNotify(k, DEAD_ALERT_COOLDOWN_HOURS)) {
       alertsToSend.push({ key: k, line: `[CHẾT/HỎNG] ${d.title} (${d.code}) - ${d.reason}` });
     }
   }
