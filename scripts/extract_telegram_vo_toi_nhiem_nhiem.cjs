@@ -7,7 +7,10 @@
 const fs = require('fs');
 const path = require('path');
 
-const BOT_TOKEN = '8957921406:AAFPiJkoaJe7Brku-efkizT-3eTzPZaR7P8';
+const BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+if (!BOT_TOKEN) {
+  throw new Error('Missing TELEGRAM_BOT_TOKEN environment variable.');
+}
 const CHAT_ID = '-1004320007781';
 const USER_ID = '6221846602';
 const WORKER_DOMAIN = 'https://img-cdn.takarvn.workers.dev';

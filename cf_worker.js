@@ -124,17 +124,16 @@ export default {
         ]);
         return new Response(JSON.stringify({
           status: (meRes.ok && chatRes.ok) ? "CONNECTED_OK" : "ERROR",
-          bot_token_preview: `${BOT_TOKEN.slice(0, 8)}...${BOT_TOKEN.slice(-6)}`,
           chat_id: CHAT_ID,
           bot: meRes,
           channel: chatRes
         }, null, 2), {
-          headers: { "Content-Type": "application/json; charset=utf-8", "Access-Control-Allow-Origin": "*" }
+          headers: { "Content-Type": "application/json; charset=utf-8", ...corsHeaders }
         });
       } catch (err) {
         return new Response(JSON.stringify({ error: err.message }), {
           status: 500,
-          headers: { "Content-Type": "application/json; charset=utf-8", "Access-Control-Allow-Origin": "*" }
+          headers: { "Content-Type": "application/json; charset=utf-8", ...corsHeaders }
         });
       }
     }
