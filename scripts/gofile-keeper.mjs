@@ -189,6 +189,7 @@ async function discoverTargets(cliLinks) {
     for (const game of games) {
       const foundIds = new Set();
       collectGofileFromValue(game.downloadUrl, foundIds);
+      collectGofileFromValue(game.androidDownloadUrl, foundIds);
       collectGofileFromValue(game.mirrorUrl, foundIds);
       collectGofileFromValue(game.description, foundIds);
       collectGofileFromValue(game.updateHistory, foundIds);

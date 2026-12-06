@@ -285,6 +285,40 @@ function GameDetail() {
             <h2 style={{ color: 'var(--color-text-light)', marginBottom: '1.5rem', fontSize: '1.2rem' }}>Tải {game.title}</h2>
             {(() => {
               const safeDownloadUrl = getSafeHttpUrl(game.downloadUrl);
+              const safeAndroidUrl = getSafeHttpUrl(game.androidDownloadUrl);
+              const hasBothInSharedFolder = !safeAndroidUrl && Boolean(game.is18Pc) && Boolean(game.is18Android || game.androidSupport === 'native');
+
+              if (safeAndroidUrl) {
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                    <a
+                      href={safeDownloadUrl || '#'}
+                      target={safeDownloadUrl ? "_blank" : "_self"}
+                      rel="noopener noreferrer"
+                      className="btn btn-primary"
+                      style={{ display: 'flex', width: '100%', justifyContent: 'center', padding: '0.95rem', borderRadius: '8px', opacity: safeDownloadUrl ? 1 : 0.6 }}
+                      onClick={(e) => {
+                        if (!safeDownloadUrl) {
+                          e.preventDefault();
+                          alert('Link tải bản PC hiện chưa được cập nhật hoặc không hợp lệ.');
+                        }
+                      }}
+                    >
+                      <Monitor size={19} /> Tải bản PC
+                    </a>
+                    <a
+                      href={safeAndroidUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn"
+                      style={{ display: 'flex', width: '100%', justifyContent: 'center', padding: '0.95rem', borderRadius: '8px', backgroundColor: 'rgba(82, 196, 26, 0.16)', color: '#73d13d', border: '1px solid rgba(82, 196, 26, 0.45)', fontWeight: 700 }}
+                    >
+                      <Smartphone size={19} /> Tải bản Android
+                    </a>
+                  </div>
+                );
+              }
+
               return (
                 <a
                   href={safeDownloadUrl || '#'}
@@ -299,7 +333,7 @@ function GameDetail() {
                     }
                   }}
                 >
-                  <Download size={20} /> Tải xuống ngay
+                  <Download size={20} /> {hasBothInSharedFolder ? 'Tải xuống ngay (PC + Android)' : 'Tải xuống ngay'}
                 </a>
               );
             })()}

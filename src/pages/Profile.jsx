@@ -217,20 +217,35 @@ function Profile() {
                           {isActive ? (
                             (() => {
                               const safeDownloadUrl = getSafeHttpUrl(game.downloadUrl);
+                              const safeAndroidUrl = getSafeHttpUrl(game.androidDownloadUrl);
+                              const hasBothInSharedFolder = !safeAndroidUrl && Boolean(game.is18Pc) && Boolean(game.is18Android || game.androidSupport === 'native');
                               return (
                             <>
-                              <a 
-                                href={safeDownloadUrl || '#'} 
-                                target={safeDownloadUrl ? "_blank" : "_self"} 
-                                rel="noopener noreferrer" 
-                                className="btn btn-primary" 
-                                style={{ padding: '0.5rem 1rem', fontSize: '0.85rem', opacity: safeDownloadUrl ? 1 : 0.6 }}
-                                onClick={(e) => {
-                                  if (!safeDownloadUrl) e.preventDefault();
-                                }}
-                              >
-                                <Download size={16} /> Tải game
-                              </a>
+                              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                                <a 
+                                  href={safeDownloadUrl || '#'} 
+                                  target={safeDownloadUrl ? "_blank" : "_self"} 
+                                  rel="noopener noreferrer" 
+                                  className="btn btn-primary" 
+                                  style={{ padding: '0.5rem 1rem', fontSize: '0.85rem', opacity: safeDownloadUrl ? 1 : 0.6 }}
+                                  onClick={(e) => {
+                                    if (!safeDownloadUrl) e.preventDefault();
+                                  }}
+                                >
+                                  <Download size={16} /> {safeAndroidUrl ? 'Tải bản PC' : hasBothInSharedFolder ? 'Tải game (PC + Android)' : 'Tải game'}
+                                </a>
+                                {safeAndroidUrl && (
+                                  <a 
+                                    href={safeAndroidUrl} 
+                                    target="_blank" 
+                                    rel="noopener noreferrer" 
+                                    className="btn" 
+                                    style={{ padding: '0.5rem 1rem', fontSize: '0.85rem', backgroundColor: 'rgba(82, 196, 26, 0.16)', color: '#73d13d', border: '1px solid rgba(82, 196, 26, 0.45)' }}
+                                  >
+                                    <Download size={16} /> Tải Android
+                                  </a>
+                                )}
+                              </div>
                               <span style={{ color: 'var(--color-text-muted)', fontSize: '0.75rem', textAlign: 'right' }}>
                                 Mật khẩu giải nén: <strong style={{ color: 'var(--color-text-light)' }}>web18p.xyz</strong>
                               </span>

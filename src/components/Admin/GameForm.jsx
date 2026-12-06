@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
-import { Plus, Upload, X, Link2, CloudUpload, Loader2 } from 'lucide-react';
+import { Plus, Upload, X, Link2, CloudUpload, Loader2, Monitor, Smartphone } from 'lucide-react';
 import { searchSteamThenTranslateGameInfo } from '../../utils/steamInfoHelper';
-import { uploadFileToGofile, shortenUrlWithLink4m, formatFileSize } from '../../utils/gameUploadHelper';
+import { uploadGameBuildsToGofile, shortenUrlWithLink4m, formatFileSize } from '../../utils/gameUploadHelper';
 
 const GOFILE_TOKEN_STORAGE_KEY = 'web18p_gofile_api_token';
 const LINK4M_TOKEN_STORAGE_KEY = 'web18p_link4m_api_token';
@@ -25,7 +25,8 @@ function GameForm({
   // Gofile + Link4M state
   const [gofileToken, setGofileToken] = useState(() => localStorage.getItem(GOFILE_TOKEN_STORAGE_KEY) || '');
   const [link4mToken, setLink4mToken] = useState(() => localStorage.getItem(LINK4M_TOKEN_STORAGE_KEY) || '');
-  const [selectedGameFile, setSelectedGameFile] = useState(null);
+  const [selectedPcFile, setSelectedPcFile] = useState(null);
+  const [selectedAndroidFile, setSelectedAndroidFile] = useState(null);
   const [autoShortenLink4m, setAutoShortenLink4m] = useState(true);
   const [autoPublishAfterUpload, setAutoPublishAfterUpload] = useState(true);
   const [uploadState, setUploadState] = useState({
@@ -38,7 +39,9 @@ function GameForm({
     gofileUrl: ''
   });
   const uploadAbortRef = useRef(null);
-  const gameFileInputRef = useRef(null);
+  const sharedGofileFolderRef = useRef({ folderId: '', guestToken: '', downloadPage: '' });
+  const pcFileInputRef = useRef(null);
+  const androidFileInputRef = useRef(null);
 
   useEffect(() => {
     if (gofileToken.trim()) localStorage.setItem(GOFILE_TOKEN_STORAGE_KEY, gofileToken.trim());
@@ -56,6 +59,9 @@ function GameForm({
     setPrevEditingId(editingGameId);
     setCurrentUpdateVersion('');
     setCurrentUpdateLog('');
+    setSelectedPcFile(null);
+    setSelectedAndroidFile(null);
+    sharedGofileFolderRef.current = { folderId: '', guestToken: '', downloadPage: '' };
     setUploadState({ status: 'idle', percent: 0, loaded: 0, total: 0, speedBps: 0, message: '', gofileUrl: '' });
   }
 
@@ -177,12 +183,13 @@ function GameForm({
     }));
   };
 
-  const buildGamePayload = (overrideDownloadUrl) => {
-    const is18Plus = newGame.is18Vn || newGame.is18Uncensored || newGame.is18Pc || newGame.is18Android;
+  const buildGamePayload = (overrides = {}) => {
+    const merged = { ...newGame, ...overrides };
+    const is18Plus = merged.is18Vn || merged.is18Uncensored || merged.is18Pc || merged.is18Android;
 
     // Process game update logs
-    let updatedHistory = [...(newGame.updateHistory || [])];
-    let gameUpdatedAt = newGame.updatedAt || new Date().toISOString();
+    let updatedHistory = [...(merged.updateHistory || [])];
+    let gameUpdatedAt = merged.updatedAt || new Date().toISOString();
 
     if (currentUpdateVersion.trim() && currentUpdateLog.trim()) {
       const newLogEntry = {
@@ -199,18 +206,24 @@ function GameForm({
     }
 
     return {
-      ...newGame,
-      downloadUrl: overrideDownloadUrl !== undefined ? overrideDownloadUrl : newGame.downloadUrl,
-      price: Number(newGame.price) || 0,
-      rating: Number(newGame.rating) || 5.0,
-      downloads: Number(newGame.downloads) || 0,
+      ...merged,
+      price: Number(merged.price) || 0,
+      rating: Number(merged.rating) || 5.0,
+      downloads: Number(merged.downloads) || 0,
       is18Plus,
-      tags: typeof newGame.tags === 'string' ? newGame.tags.split(',').map(t => t.trim()).filter(Boolean) : newGame.tags,
-      screenshots: Array.isArray(newGame.screenshots) ? newGame.screenshots : [],
+      tags: typeof merged.tags === 'string' ? merged.tags.split(',').map(t => t.trim()).filter(Boolean) : merged.tags,
+      screenshots: Array.isArray(merged.screenshots) ? merged.screenshots : [],
       updateHistory: updatedHistory,
       updatedAt: gameUpdatedAt,
-      views: newGame.views || 0
+      views: merged.views || 0
     };
+  };
+
+  const clearSelectedBuildFiles = () => {
+    setSelectedPcFile(null);
+    setSelectedAndroidFile(null);
+    if (pcFileInputRef.current) pcFileInputRef.current.value = '';
+    if (androidFileInputRef.current) androidFileInputRef.current.value = '';
   };
 
   const isFormReadyForAutoPublish = () => {
@@ -224,13 +237,19 @@ function GameForm({
   };
 
   const handleUploadGofileAndPublish = async () => {
-    if (!selectedGameFile) {
-      return alert('Vui lòng chọn file game (.zip, .rar, .7z, .apk...) trước!');
+    const uploadQueue = [
+      selectedPcFile ? { platform: 'pc', label: 'bản PC', file: selectedPcFile } : null,
+      selectedAndroidFile ? { platform: 'android', label: 'bản Android', file: selectedAndroidFile } : null
+    ].filter(Boolean);
+
+    if (uploadQueue.length === 0) {
+      return alert('Vui lòng chọn ít nhất 1 file (bản PC hoặc bản Android) trước!');
     }
     if (autoShortenLink4m && !link4mToken.trim()) {
       return alert('Vui lòng nhập Link4M API Token (hoặc bỏ chọn tự động rút gọn)!');
     }
 
+    const totalSize = uploadQueue.reduce((sum, item) => sum + item.file.size, 0);
     const controller = new AbortController();
     uploadAbortRef.current = controller;
 
@@ -238,17 +257,25 @@ function GameForm({
       status: 'uploading',
       percent: 0,
       loaded: 0,
-      total: selectedGameFile.size,
+      total: totalSize,
       speedBps: 0,
-      message: `Đang tải "${selectedGameFile.name}" lên Gofile...`,
-      gofileUrl: ''
+      message:
+        uploadQueue.length > 1
+          ? `Đang tải [1/2] bản PC "${uploadQueue[0].file.name}" lên Gofile...`
+          : `Đang tải ${uploadQueue[0].label} "${uploadQueue[0].file.name}" lên Gofile...`,
+      gofileUrl: sharedGofileFolderRef.current.downloadPage || ''
     });
 
     try {
-      const gofileResult = await uploadFileToGofile(selectedGameFile, {
+      const gofileResult = await uploadGameBuildsToGofile(uploadQueue, {
         token: gofileToken.trim(),
+        folderId: sharedGofileFolderRef.current.folderId,
+        guestToken: sharedGofileFolderRef.current.guestToken,
+        folderName: String(newGame.title || '').trim(),
         signal: controller.signal,
-        onProgress: ({ loaded, total, percent, speedBps, phase }) => {
+        onProgress: ({ loaded, total, percent, speedBps, phase, currentIndex, totalFiles, currentPlatform, currentFileName }) => {
+          const platformLabel = currentPlatform === 'android' ? 'bản Android' : 'bản PC';
+          const prefix = totalFiles > 1 ? `[${currentIndex}/${totalFiles}] ` : '';
           setUploadState(prev => ({
             ...prev,
             status: 'uploading',
@@ -258,11 +285,17 @@ function GameForm({
             speedBps,
             message:
               phase === 'processing'
-                ? 'Đã gửi 100%, Gofile đang hoàn tất xử lý file...'
-                : `Đang tải lên Gofile: ${percent}% (${formatFileSize(loaded)} / ${formatFileSize(total)})`
+                ? `${prefix}Đã gửi 100% ${platformLabel}, Gofile đang xử lý...`
+                : `${prefix}Đang tải ${platformLabel} (${currentFileName}): ${percent}% (${formatFileSize(loaded)} / ${formatFileSize(total)})`
           }));
         }
       });
+
+      sharedGofileFolderRef.current = {
+        folderId: gofileResult.parentFolder || '',
+        guestToken: gofileResult.guestToken || '',
+        downloadPage: gofileResult.downloadPage
+      };
 
       let finalUrl = gofileResult.downloadPage;
 
@@ -272,7 +305,7 @@ function GameForm({
           status: 'shortening',
           percent: 100,
           gofileUrl: gofileResult.downloadPage,
-          message: 'Đã lên Gofile! Đang rút gọn link qua Link4M...'
+          message: 'Đã lên chung 1 thư mục Gofile! Đang rút gọn link qua Link4M...'
         }));
         const shortened = await shortenUrlWithLink4m(gofileResult.downloadPage, {
           apiToken: link4mToken.trim()
@@ -280,7 +313,21 @@ function GameForm({
         finalUrl = shortened.shortenedUrl;
       }
 
-      setNewGame(prev => ({ ...prev, downloadUrl: finalUrl }));
+      const uploadedPc = Boolean(selectedPcFile);
+      const uploadedAndroid = Boolean(selectedAndroidFile);
+      const nextAndroidSupport = uploadedAndroid && (!newGame.androidSupport || newGame.androidSupport === 'pc_only')
+        ? 'native'
+        : newGame.androidSupport;
+
+      const gameOverrides = {
+        downloadUrl: finalUrl,
+        ...(uploadedPc ? { is18Pc: true } : {}),
+        ...(uploadedAndroid ? { is18Android: true, androidSupport: nextAndroidSupport } : {})
+      };
+
+      setNewGame(prev => ({ ...prev, ...gameOverrides }));
+
+      const summaryLabels = [uploadedPc ? 'PC' : null, uploadedAndroid ? 'Android' : null].filter(Boolean).join(' + ');
 
       if (autoPublishAfterUpload) {
         if (isFormReadyForAutoPublish()) {
@@ -290,43 +337,45 @@ function GameForm({
             gofileUrl: gofileResult.downloadPage,
             message: 'Đang đẩy game lên Web...'
           }));
-          const payload = buildGamePayload(finalUrl);
+          const payload = buildGamePayload(gameOverrides);
           await onSaveGame(payload);
           setCurrentUpdateVersion('');
           setCurrentUpdateLog('');
-          setSelectedGameFile(null);
-          if (gameFileInputRef.current) gameFileInputRef.current.value = '';
+          clearSelectedBuildFiles();
+          sharedGofileFolderRef.current = { folderId: '', guestToken: '', downloadPage: '' };
           setUploadState({
             status: 'done',
             percent: 100,
-            loaded: selectedGameFile.size,
-            total: selectedGameFile.size,
+            loaded: totalSize,
+            total: totalSize,
             speedBps: 0,
             gofileUrl: gofileResult.downloadPage,
-            message: `Hoàn tất! Link rút gọn (${finalUrl}) đã được đẩy lên Web.`
+            message: `Hoàn tất (${summaryLabels})! Thư mục Gofile chung (${finalUrl}) đã được đẩy lên Web.`
           });
           return;
         }
+        clearSelectedBuildFiles();
         setUploadState({
           status: 'done',
           percent: 100,
-          loaded: selectedGameFile.size,
-          total: selectedGameFile.size,
+          loaded: totalSize,
+          total: totalSize,
           speedBps: 0,
           gofileUrl: gofileResult.downloadPage,
-          message: 'Đã upload & điền Link Tải Game! Hãy điền nốt các ô thông tin bắt buộc còn thiếu rồi bấm Thêm/Cập nhật.'
+          message: `Đã upload ${summaryLabels} chung 1 thư mục Gofile & điền Link Tải Game! Hãy điền nốt thông tin bắt buộc rồi bấm Thêm/Cập nhật.`
         });
         return;
       }
 
+      clearSelectedBuildFiles();
       setUploadState({
         status: 'done',
         percent: 100,
-        loaded: selectedGameFile.size,
-        total: selectedGameFile.size,
+        loaded: totalSize,
+        total: totalSize,
         speedBps: 0,
         gofileUrl: gofileResult.downloadPage,
-        message: 'Hoàn tất! Đã tự động điền vào ô Link Tải Game.'
+        message: `Hoàn tất (${summaryLabels})! Đã tự động điền link thư mục Gofile chung vào ô Link Tải Game.`
       });
     } catch (err) {
       setUploadState(prev => ({
@@ -339,9 +388,11 @@ function GameForm({
     }
   };
 
-  const handleShortenCurrentDownloadUrl = async () => {
-    const currentUrl = String(newGame.downloadUrl || '').trim();
-    if (!currentUrl) return alert('Chưa có link trong ô Link Tải Game!');
+  const handleShortenUrlField = async (fieldName) => {
+    const currentUrl = String(newGame[fieldName] || '').trim();
+    if (!currentUrl) {
+      return alert(fieldName === 'androidDownloadUrl' ? 'Chưa có link trong ô Link Android riêng!' : 'Chưa có link trong ô Link Tải Game!');
+    }
     if (!link4mToken.trim()) return alert('Vui lòng nhập Link4M API Token trước!');
 
     setUploadState(prev => ({
@@ -351,11 +402,11 @@ function GameForm({
     }));
     try {
       const { shortenedUrl } = await shortenUrlWithLink4m(currentUrl, { apiToken: link4mToken.trim() });
-      setNewGame(prev => ({ ...prev, downloadUrl: shortenedUrl }));
+      setNewGame(prev => ({ ...prev, [fieldName]: shortenedUrl }));
       setUploadState(prev => ({
         ...prev,
         status: 'done',
-        gofileUrl: currentUrl.includes('gofile.io') ? currentUrl : prev.gofileUrl,
+        gofileUrl: fieldName === 'downloadUrl' && currentUrl.includes('gofile.io') ? currentUrl : prev.gofileUrl,
         message: `Đã rút gọn thành công: ${shortenedUrl}`
       }));
     } catch (err) {
@@ -376,9 +427,10 @@ function GameForm({
     const gameData = buildGamePayload();
     onSaveGame(gameData);
 
-    // Reset local log states
+    // Reset local log & upload folder states
     setCurrentUpdateVersion('');
     setCurrentUpdateLog('');
+    sharedGofileFolderRef.current = { folderId: '', guestToken: '', downloadPage: '' };
   };
 
   return (
@@ -636,14 +688,78 @@ function GameForm({
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', flexWrap: 'wrap' }}>
-            <input
-              ref={gameFileInputRef}
-              type="file"
-              onChange={e => setSelectedGameFile(e.target.files?.[0] || null)}
-              disabled={['uploading', 'shortening', 'publishing'].includes(uploadState.status)}
-              style={{ flex: 1, minWidth: '200px', fontSize: '0.82rem', color: 'var(--color-text-light)' }}
-            />
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.75rem' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', padding: '0.65rem', borderRadius: '6px', border: '1px dashed var(--color-border)', backgroundColor: 'rgba(255,255,255,0.015)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <label style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--color-text-light)', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                  <Monitor size={14} color="#66c0f4" /> File bản PC (.zip, .rar, .7z...)
+                </label>
+                {selectedPcFile && !['uploading', 'shortening', 'publishing'].includes(uploadState.status) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedPcFile(null);
+                      if (pcFileInputRef.current) pcFileInputRef.current.value = '';
+                    }}
+                    title="Bỏ chọn file PC"
+                    style={{ background: 'none', border: 'none', color: '#ff7875', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
+              <input
+                ref={pcFileInputRef}
+                type="file"
+                onChange={e => setSelectedPcFile(e.target.files?.[0] || null)}
+                disabled={['uploading', 'shortening', 'publishing'].includes(uploadState.status)}
+                style={{ fontSize: '0.8rem', color: 'var(--color-text-light)' }}
+              />
+              {selectedPcFile && (
+                <span style={{ fontSize: '0.73rem', color: '#66c0f4' }}>
+                  {selectedPcFile.name} ({formatFileSize(selectedPcFile.size)})
+                </span>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', padding: '0.65rem', borderRadius: '6px', border: '1px dashed var(--color-border)', backgroundColor: 'rgba(255,255,255,0.015)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <label style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--color-text-light)', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                  <Smartphone size={14} color="#73d13d" /> File bản Android (.apk, .zip, .rar...)
+                </label>
+                {selectedAndroidFile && !['uploading', 'shortening', 'publishing'].includes(uploadState.status) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedAndroidFile(null);
+                      if (androidFileInputRef.current) androidFileInputRef.current.value = '';
+                    }}
+                    title="Bỏ chọn file Android"
+                    style={{ background: 'none', border: 'none', color: '#ff7875', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
+              <input
+                ref={androidFileInputRef}
+                type="file"
+                onChange={e => setSelectedAndroidFile(e.target.files?.[0] || null)}
+                disabled={['uploading', 'shortening', 'publishing'].includes(uploadState.status)}
+                style={{ fontSize: '0.8rem', color: 'var(--color-text-light)' }}
+              />
+              {selectedAndroidFile && (
+                <span style={{ fontSize: '0.73rem', color: '#73d13d' }}>
+                  {selectedAndroidFile.name} ({formatFileSize(selectedAndroidFile.size)})
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', flex: 1, minWidth: '220px' }}>
+              Có thể chọn 1 hoặc cả 2 bản (PC &amp; Android). Nếu tải cả 2 lên Gofile, hệ thống sẽ tự cho vào <strong>chung 1 thư mục Gofile</strong>.
+            </span>
             {['uploading', 'shortening', 'publishing'].includes(uploadState.status) ? (
               <button
                 type="button"
@@ -657,9 +773,9 @@ function GameForm({
               <button
                 type="button"
                 onClick={handleUploadGofileAndPublish}
-                disabled={!selectedGameFile}
+                disabled={!selectedPcFile && !selectedAndroidFile}
                 className="btn btn-primary"
-                style={{ padding: '0.45rem 1rem', fontSize: '0.82rem', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '0.4rem', opacity: selectedGameFile ? 1 : 0.6 }}
+                style={{ padding: '0.45rem 1rem', fontSize: '0.82rem', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '0.4rem', opacity: (selectedPcFile || selectedAndroidFile) ? 1 : 0.6 }}
               >
                 <CloudUpload size={15} /> Upload &amp; Rút gọn ngay
               </button>
@@ -718,18 +834,39 @@ function GameForm({
           <input
             type="text"
             className="input-field"
-            placeholder="Link Tải Game (link4m / gofile / drive...)"
+            placeholder="Link Tải Game chính / Thư mục chung PC + Android (link4m / gofile / drive...)"
             value={newGame.downloadUrl}
             onChange={e => setNewGame({...newGame, downloadUrl: e.target.value})}
             style={{ flex: 1, margin: 0 }}
-            required
+            required={!String(newGame.androidDownloadUrl || '').trim()}
           />
           <button
             type="button"
-            onClick={handleShortenCurrentDownloadUrl}
+            onClick={() => handleShortenUrlField('downloadUrl')}
             disabled={['uploading', 'shortening', 'publishing'].includes(uploadState.status)}
             className="btn"
             title="Rút gọn link đang có trong ô bằng Link4M"
+            style={{ padding: '0.55rem 0.9rem', fontSize: '0.8rem', background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)', color: 'var(--color-text-light)', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', whiteSpace: 'nowrap' }}
+          >
+            <Link2 size={14} /> Rút gọn Link4M
+          </button>
+        </div>
+
+        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+          <input
+            type="text"
+            className="input-field"
+            placeholder="Link Tải Bản Android riêng (Không bắt buộc — bỏ trống nếu đã dùng chung thư mục Gofile phía trên)"
+            value={newGame.androidDownloadUrl || ''}
+            onChange={e => setNewGame({...newGame, androidDownloadUrl: e.target.value})}
+            style={{ flex: 1, margin: 0 }}
+          />
+          <button
+            type="button"
+            onClick={() => handleShortenUrlField('androidDownloadUrl')}
+            disabled={['uploading', 'shortening', 'publishing'].includes(uploadState.status)}
+            className="btn"
+            title="Rút gọn link Android riêng bằng Link4M"
             style={{ padding: '0.55rem 0.9rem', fontSize: '0.8rem', background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)', color: 'var(--color-text-light)', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', whiteSpace: 'nowrap' }}
           >
             <Link2 size={14} /> Rút gọn Link4M

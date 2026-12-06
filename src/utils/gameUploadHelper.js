@@ -107,6 +107,7 @@ export function uploadFileToGofile(file, { token = '', folderId = '', onProgress
           fileName: data.name || file.name,
           parentFolder: data.parentFolder || '',
           parentFolderCode: folderCode,
+          guestToken: data.guestToken || '',
           md5: data.md5 || ''
         });
         return;
@@ -126,6 +127,116 @@ export function uploadFileToGofile(file, { token = '', folderId = '', onProgress
     xhr.open('POST', GOFILE_UPLOAD_URL, true);
     xhr.send(formData);
   });
+}
+
+/**
+ * Best-effort rename of a Gofile folder (requires account token).
+ */
+export async function renameGofileFolder(gofileToken, folderId, folderName) {
+  const token = String(gofileToken || '').trim();
+  const cleanId = String(folderId || '').trim();
+  const cleanName = String(folderName || '').trim();
+  if (!token || !cleanId || !cleanName) return false;
+  try {
+    const res = await fetch(`https://api.gofile.io/contents/${encodeURIComponent(cleanId)}/update`, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        attribute: 'name',
+        attributeValue: cleanName.slice(0, 120)
+      })
+    });
+    const json = await res.json().catch(() => null);
+    return Boolean(res.ok && json?.status === 'ok');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Upload 1 or more game build files (e.g. PC and Android) into a single shared Gofile folder.
+ */
+export async function uploadGameBuildsToGofile(
+  entries,
+  { token = '', folderId = '', guestToken = '', folderName = '', onProgress, signal } = {}
+) {
+  const queue = (Array.isArray(entries) ? entries : []).filter((item) => item && item.file);
+  if (queue.length === 0) {
+    throw new Error('Vui lòng chọn ít nhất 1 file (bản PC hoặc bản Android) để tải lên Gofile.');
+  }
+
+  const totalBytes = queue.reduce((sum, item) => sum + (Number(item.file.size) || 0), 0);
+  let completedBytes = 0;
+  let activeFolderId = String(folderId || '').trim();
+  let activeToken = String(token || '').trim() || String(guestToken || '').trim();
+  let sharedDownloadPage = '';
+  let sharedFolderCode = '';
+  const uploadedFiles = [];
+
+  for (let i = 0; i < queue.length; i += 1) {
+    const { platform, file } = queue[i];
+    if (i > 0 && !activeFolderId) {
+      throw new Error('Gofile không trả về folderId sau file đầu tiên nên không thể gộp chung thư mục.');
+    }
+
+    const result = await uploadFileToGofile(file, {
+      token: activeToken,
+      folderId: activeFolderId,
+      signal,
+      onProgress: ({ loaded, total, speedBps, phase }) => {
+        if (typeof onProgress !== 'function') return;
+        const overallLoaded = completedBytes + loaded;
+        const overallPercent = totalBytes > 0 ? Math.min(100, Math.round((overallLoaded / totalBytes) * 100)) : 0;
+        onProgress({
+          loaded: overallLoaded,
+          total: totalBytes || total,
+          percent: overallPercent,
+          fileLoaded: loaded,
+          fileTotal: total,
+          speedBps,
+          phase,
+          currentIndex: i + 1,
+          totalFiles: queue.length,
+          currentPlatform: platform,
+          currentFileName: file.name
+        });
+      }
+    });
+
+    completedBytes += Number(file.size) || 0;
+    if (!activeFolderId) {
+      activeFolderId = result.parentFolder || '';
+    }
+    if (!activeToken && result.guestToken) {
+      activeToken = result.guestToken;
+    }
+    if (!sharedDownloadPage) {
+      sharedDownloadPage = result.downloadPage;
+    }
+    if (!sharedFolderCode) {
+      sharedFolderCode = result.parentFolderCode || '';
+    }
+
+    uploadedFiles.push({
+      platform,
+      ...result
+    });
+  }
+
+  if (String(token || '').trim() && activeFolderId && String(folderName || '').trim() && !String(folderId || '').trim()) {
+    await renameGofileFolder(token, activeFolderId, folderName);
+  }
+
+  return {
+    downloadPage: sharedDownloadPage,
+    parentFolder: activeFolderId,
+    parentFolderCode: sharedFolderCode,
+    guestToken: activeToken,
+    uploadedFiles
+  };
 }
 
 /**
