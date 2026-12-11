@@ -7,10 +7,12 @@ import { auth } from '../firebase';
 import { getGamePath } from '../utils/gameRoutes';
 import { getSafeHttpUrl } from '../utils/urlUtils';
 import { formatOwnershipDate, getGameOwnership } from '../utils/ownership';
+import GameDownloadMaintenanceModal, { GAME_DOWNLOAD_MAINTENANCE } from '../components/GameDownloadMaintenanceModal';
 
 function Profile() {
   const { user, ownedGames, games, updateUserInfo, logout } = useAppContext();
   const [isEditing, setIsMenuOpen] = useState(false);
+  const [maintenanceGameTitle, setMaintenanceGameTitle] = useState('');
   const [formData, setFormData] = useState({
     username: user?.username || '',
     email: user?.email || '',
@@ -223,12 +225,17 @@ function Profile() {
                             <>
                               <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                                 <a 
-                                  href={safeDownloadUrl || '#'} 
-                                  target={safeDownloadUrl ? "_blank" : "_self"} 
+                                  href={GAME_DOWNLOAD_MAINTENANCE ? '#' : (safeDownloadUrl || '#')} 
+                                  target={GAME_DOWNLOAD_MAINTENANCE || !safeDownloadUrl ? "_self" : "_blank"} 
                                   rel="noopener noreferrer" 
                                   className="btn btn-primary" 
-                                  style={{ padding: '0.5rem 1rem', fontSize: '0.85rem', opacity: safeDownloadUrl ? 1 : 0.6 }}
+                                  style={{ padding: '0.5rem 1rem', fontSize: '0.85rem', opacity: safeDownloadUrl || GAME_DOWNLOAD_MAINTENANCE ? 1 : 0.6 }}
                                   onClick={(e) => {
+                                    if (GAME_DOWNLOAD_MAINTENANCE) {
+                                      e.preventDefault();
+                                      setMaintenanceGameTitle(game.title);
+                                      return;
+                                    }
                                     if (!safeDownloadUrl) e.preventDefault();
                                   }}
                                 >
@@ -236,11 +243,17 @@ function Profile() {
                                 </a>
                                 {safeAndroidUrl && (
                                   <a 
-                                    href={safeAndroidUrl} 
-                                    target="_blank" 
+                                    href={GAME_DOWNLOAD_MAINTENANCE ? '#' : safeAndroidUrl} 
+                                    target={GAME_DOWNLOAD_MAINTENANCE ? "_self" : "_blank"} 
                                     rel="noopener noreferrer" 
                                     className="btn" 
                                     style={{ padding: '0.5rem 1rem', fontSize: '0.85rem', backgroundColor: 'rgba(82, 196, 26, 0.16)', color: '#73d13d', border: '1px solid rgba(82, 196, 26, 0.45)' }}
+                                    onClick={(e) => {
+                                      if (GAME_DOWNLOAD_MAINTENANCE) {
+                                        e.preventDefault();
+                                        setMaintenanceGameTitle(game.title);
+                                      }
+                                    }}
                                   >
                                     <Download size={16} /> Tải Android
                                   </a>
@@ -344,6 +357,11 @@ function Profile() {
         </div>
       </div>
 
+      <GameDownloadMaintenanceModal
+        isOpen={Boolean(maintenanceGameTitle)}
+        onClose={() => setMaintenanceGameTitle('')}
+        gameTitle={maintenanceGameTitle}
+      />
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { Download, ArrowLeft, Monitor, Smartphone, History, Calendar } from 'lucide-react';
 import { useAppContext } from '../App';
@@ -7,11 +7,13 @@ import { doc, updateDoc, increment } from 'firebase/firestore';
 import { findGameByRouteParam, getGamePath, createGameSlug } from '../utils/gameRoutes';
 import { getSafeHttpUrl } from '../utils/urlUtils';
 import ErrorReportButton from '../components/ErrorReportButton';
+import GameDownloadMaintenanceModal, { GAME_DOWNLOAD_MAINTENANCE } from '../components/GameDownloadMaintenanceModal';
 
 function GameDetail() {
   const { gameSlug } = useParams();
   const navigate = useNavigate();
   const { games, loadingGames } = useAppContext();
+  const [showMaintenanceModal, setShowMaintenanceModal] = useState(false);
   
   const game = findGameByRouteParam(games, gameSlug);
 
@@ -292,12 +294,17 @@ function GameDetail() {
                 return (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                     <a
-                      href={safeDownloadUrl || '#'}
-                      target={safeDownloadUrl ? "_blank" : "_self"}
+                      href={GAME_DOWNLOAD_MAINTENANCE ? '#' : (safeDownloadUrl || '#')}
+                      target={GAME_DOWNLOAD_MAINTENANCE || !safeDownloadUrl ? "_self" : "_blank"}
                       rel="noopener noreferrer"
                       className="btn btn-primary"
-                      style={{ display: 'flex', width: '100%', justifyContent: 'center', padding: '0.95rem', borderRadius: '8px', opacity: safeDownloadUrl ? 1 : 0.6 }}
+                      style={{ display: 'flex', width: '100%', justifyContent: 'center', padding: '0.95rem', borderRadius: '8px', opacity: safeDownloadUrl || GAME_DOWNLOAD_MAINTENANCE ? 1 : 0.6 }}
                       onClick={(e) => {
+                        if (GAME_DOWNLOAD_MAINTENANCE) {
+                          e.preventDefault();
+                          setShowMaintenanceModal(true);
+                          return;
+                        }
                         if (!safeDownloadUrl) {
                           e.preventDefault();
                           alert('Link tải bản PC hiện chưa được cập nhật hoặc không hợp lệ.');
@@ -307,11 +314,17 @@ function GameDetail() {
                       <Monitor size={19} /> Tải bản PC
                     </a>
                     <a
-                      href={safeAndroidUrl}
-                      target="_blank"
+                      href={GAME_DOWNLOAD_MAINTENANCE ? '#' : safeAndroidUrl}
+                      target={GAME_DOWNLOAD_MAINTENANCE ? "_self" : "_blank"}
                       rel="noopener noreferrer"
                       className="btn"
                       style={{ display: 'flex', width: '100%', justifyContent: 'center', padding: '0.95rem', borderRadius: '8px', backgroundColor: 'rgba(82, 196, 26, 0.16)', color: '#73d13d', border: '1px solid rgba(82, 196, 26, 0.45)', fontWeight: 700 }}
+                      onClick={(e) => {
+                        if (GAME_DOWNLOAD_MAINTENANCE) {
+                          e.preventDefault();
+                          setShowMaintenanceModal(true);
+                        }
+                      }}
                     >
                       <Smartphone size={19} /> Tải bản Android
                     </a>
@@ -321,12 +334,17 @@ function GameDetail() {
 
               return (
                 <a
-                  href={safeDownloadUrl || '#'}
-                  target={safeDownloadUrl ? "_blank" : "_self"}
+                  href={GAME_DOWNLOAD_MAINTENANCE ? '#' : (safeDownloadUrl || '#')}
+                  target={GAME_DOWNLOAD_MAINTENANCE || !safeDownloadUrl ? "_self" : "_blank"}
                   rel="noopener noreferrer"
                   className="btn btn-primary"
-                  style={{ display: 'flex', width: '100%', justifyContent: 'center', padding: '1rem', borderRadius: '8px', opacity: safeDownloadUrl ? 1 : 0.6 }}
+                  style={{ display: 'flex', width: '100%', justifyContent: 'center', padding: '1rem', borderRadius: '8px', opacity: safeDownloadUrl || GAME_DOWNLOAD_MAINTENANCE ? 1 : 0.6 }}
                   onClick={(e) => {
+                    if (GAME_DOWNLOAD_MAINTENANCE) {
+                      e.preventDefault();
+                      setShowMaintenanceModal(true);
+                      return;
+                    }
                     if (!safeDownloadUrl) {
                       e.preventDefault();
                       alert('Link tải game hiện chưa được cập nhật hoặc không hợp lệ.');
@@ -349,6 +367,12 @@ function GameDetail() {
           </div>
         </div>
       </div>
+
+      <GameDownloadMaintenanceModal
+        isOpen={showMaintenanceModal}
+        onClose={() => setShowMaintenanceModal(false)}
+        gameTitle={game.title}
+      />
     </div>
   );
 }
