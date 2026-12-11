@@ -1,18 +1,24 @@
 import { extractVideoInfoFromPaste } from './videoUtils.js';
+import { getEpisodeTimestampMs, getVideoBumpTimestampMs } from './videoSeriesGrouping.js';
 
 /**
  * Normalize a stored video document for Admin / Uploader edit forms without dropping series data.
  */
 export function buildEditableVideoData(video, fallbackUploader = null) {
   const safeEpisodes = Array.isArray(video?.episodes)
-    ? video.episodes.map((ep, idx) => ({
-        ...ep,
-        episodeNumber: ep?.episodeNumber || idx + 1,
-        title: ep?.title || `Tập ${idx + 1}`,
-        videoUrl: ep?.videoUrl || ''
-      }))
+    ? video.episodes.map((ep, idx) => {
+        const epTimeMs = getEpisodeTimestampMs(ep);
+        return {
+          ...ep,
+          episodeNumber: ep?.episodeNumber || idx + 1,
+          title: ep?.title || `Tập ${idx + 1}`,
+          videoUrl: ep?.videoUrl || '',
+          ...(ep?.createdAt ? { createdAt: ep.createdAt } : (epTimeMs > 0 ? { createdAt: new Date(epTimeMs).toISOString() } : {}))
+        };
+      })
     : [];
   const isSeries = Boolean(video?.isSeries && safeEpisodes.length > 0) || Boolean(video?.isSeries);
+  const bumpMs = getVideoBumpTimestampMs(video);
 
   return {
     title: video?.title || '',
@@ -26,7 +32,12 @@ export function buildEditableVideoData(video, fallbackUploader = null) {
     episodes: safeEpisodes,
     totalEpisodes: isSeries ? (video?.totalEpisodes || safeEpisodes.length) : 1,
     uploaderId: video?.uploaderId ?? fallbackUploader?.id ?? null,
-    uploaderName: video?.uploaderName ?? fallbackUploader?.username ?? null
+    uploaderName: video?.uploaderName ?? fallbackUploader?.username ?? null,
+    ...(video?.createdAt ? { createdAt: video.createdAt } : {}),
+    ...(video?.lastEpisodeAt
+      ? { lastEpisodeAt: video.lastEpisodeAt }
+      : (bumpMs > 0 ? { lastEpisodeAt: new Date(bumpMs).toISOString() } : {})),
+    _initialEpisodeIds: safeEpisodes.map((ep) => String(ep.id || '')).filter(Boolean)
   };
 }
 
@@ -45,6 +56,7 @@ export function parseSeriesBatchText(batchText, existingCount = 0, idFactory = n
   const makeId = typeof idFactory === 'function'
     ? idFactory
     : (num) => `ep_${Date.now()}_${num}`;
+  const createdAtIso = new Date().toISOString();
 
   lines.forEach((line) => {
     let epTitle = '';
@@ -77,7 +89,8 @@ export function parseSeriesBatchText(batchText, existingCount = 0, idFactory = n
       id: makeId(epNum),
       episodeNumber: epNum,
       title: epTitle || `Tập ${epNum}`,
-      videoUrl: resolvedUrl
+      videoUrl: resolvedUrl,
+      createdAt: createdAtIso
     });
   });
 

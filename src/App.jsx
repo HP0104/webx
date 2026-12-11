@@ -590,12 +590,14 @@ function App() {
   // ---- Video CRUD ----
   const addVideoToStore = async (newVideo) => {
     const videoId = Date.now().toString();
+    const createdAtIso = newVideo.createdAt || new Date().toISOString();
     const videoData = {
       ...newVideo,
       id: videoId,
       uploaderId: newVideo.uploaderId || user?.id || null,
       uploaderName: newVideo.uploaderName || user?.username || (user?.role === 'admin' ? 'Admin' : 'Uploader'),
-      createdAt: newVideo.createdAt || new Date().toISOString()
+      createdAt: createdAtIso,
+      lastEpisodeAt: newVideo.lastEpisodeAt || createdAtIso
     };
     await setDoc(doc(db, 'videos', videoId), videoData);
     setVideos(prev => (prev.some(v => v.id?.toString() === videoId) ? prev : [...prev, videoData]));
@@ -611,7 +613,7 @@ function App() {
   const updateVideoInStore = async (videoId, updatedData) => {
     const videoData = { ...updatedData, id: videoId };
     await updateDoc(doc(db, 'videos', videoId.toString()), videoData);
-    setVideos(prev => prev.map(v => v.id.toString() === videoId.toString() ? videoData : v));
+    setVideos(prev => prev.map(v => v.id.toString() === videoId.toString() ? { ...v, ...videoData } : v));
     return true;
   };
 

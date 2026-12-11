@@ -9,7 +9,7 @@ const CATEGORY_LABELS = VIDEO_CATEGORY_LABELS;
 
 import VideoCardItem from '../components/VideoCardItem';
 import RandomVideosSlider from '../components/RandomVideosSlider';
-import { groupVideosIntoSeries } from '../utils/videoSeriesGrouping';
+import { groupVideosIntoSeries, getVideoBumpTimestampMs } from '../utils/videoSeriesGrouping';
 
 function Videos() {
   const { category } = useParams();
@@ -29,8 +29,8 @@ function Videos() {
         });
 
     return [...filtered].sort((a, b) => {
-      const dateA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-      const dateB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      const dateA = getVideoBumpTimestampMs(a);
+      const dateB = getVideoBumpTimestampMs(b);
       return dateB - dateA;
     });
   }, [videos, currentCategory]);

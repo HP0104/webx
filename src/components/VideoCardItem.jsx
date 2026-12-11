@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Play, Eye, Calendar, Tag, Film, Layers, Flame, Sparkles } from 'lucide-react';
 import { getVideoThumbnail, toEmbedUrl } from '../utils/videoUtils';
 import { getVideoCategoryBadgeLabel } from '../constants/videoCategories';
+import { getVideoBumpTimestampMs } from '../utils/videoSeriesGrouping';
 
 export default function VideoCardItem({ video }) {
   const [mountedTime] = useState(() => Date.now());
@@ -57,20 +58,21 @@ export default function VideoCardItem({ video }) {
     }
   };
 
-  // Tính toán nhãn Mới / Tập Mới trong vòng 48h (hoặc 24h)
+  // Tính toán nhãn Mới / Tập Mới trong vòng 48h dựa trên thời điểm đăng mới hoặc thêm tập mới
   const TWO_DAYS_MS = 48 * 60 * 60 * 1000;
   const createdTime = video.createdAt ? new Date(video.createdAt).getTime() : 0;
-  const updatedTime = video.updatedAt ? new Date(video.updatedAt).getTime() : createdTime;
+  const bumpTime = getVideoBumpTimestampMs(video);
+  const displayTimeMs = bumpTime || createdTime;
 
-  const isRecentlyUpdated = updatedTime > 0 && (mountedTime - updatedTime) <= TWO_DAYS_MS;
+  const isRecentlyUpdated = bumpTime > 0 && (mountedTime - bumpTime) <= TWO_DAYS_MS;
   const isRecentlyCreated = createdTime > 0 && (mountedTime - createdTime) <= TWO_DAYS_MS;
 
   let newBadge = null;
   if (video.isSeries) {
     if (isRecentlyUpdated) {
       const epCount = Array.isArray(video.episodes) ? video.episodes.length : 0;
-      // Nếu có từ 2 tập trở lên hoặc được cập nhật sau khi tạo
-      if (epCount > 1 || (updatedTime - createdTime > 120000)) {
+      // Nếu có từ 2 tập trở lên hoặc được cập nhật tập mới sau khi tạo
+      if (epCount > 1 || (bumpTime - createdTime > 120000)) {
         newBadge = {
           text: epCount > 0 ? `TẬP ${epCount} MỚI` : 'TẬP MỚI',
           isUpdate: true
@@ -268,10 +270,10 @@ export default function VideoCardItem({ video }) {
               <Eye size={13} /> {video.views.toLocaleString()}
             </span>
           )}
-          {video.createdAt && (
+          {displayTimeMs > 0 && (
             <span className="video-card-meta-item">
               <Calendar size={13} />
-              {new Date(video.createdAt).toLocaleDateString('vi-VN')}
+              {new Date(displayTimeMs).toLocaleDateString('vi-VN')}
             </span>
           )}
         </div>

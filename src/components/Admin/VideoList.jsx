@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { Film, Trash2, Edit, ExternalLink, Search, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from 'lucide-react';
 import { getVideoThumbnail } from '../../utils/videoUtils';
 import { VIDEO_CATEGORIES, getVideoCategoryBadgeLabel } from '../../constants/videoCategories';
+import { getVideoBumpTimestampMs } from '../../utils/videoSeriesGrouping';
 
 const VIDEOS_PER_PAGE = 15;
 
@@ -36,13 +37,13 @@ function VideoList({ videos = [], onEditClick, onDeleteClick }) {
     // Sort
     list.sort((a, b) => {
       if (sortBy === 'newest') {
-        const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-        const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+        const timeA = getVideoBumpTimestampMs(a);
+        const timeB = getVideoBumpTimestampMs(b);
         return timeB - timeA;
       }
       if (sortBy === 'oldest') {
-        const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-        const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+        const timeA = getVideoBumpTimestampMs(a);
+        const timeB = getVideoBumpTimestampMs(b);
         return timeA - timeB;
       }
       if (sortBy === 'views') {

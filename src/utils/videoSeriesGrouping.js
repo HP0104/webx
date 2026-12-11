@@ -149,6 +149,46 @@ function getTimeMs(val) {
   return Number.isFinite(ms) ? ms : 0;
 }
 
+function parseEpisodeIdTimestampMs(epId) {
+  if (!epId) return 0;
+  const match = String(epId).match(/(?:^|_)(\d{13})(?:_|$)/);
+  if (!match) return 0;
+  const ms = Number(match[1]);
+  // Plausible epoch ms between 2020-01-01 and 2100-01-01
+  return Number.isFinite(ms) && ms >= 1577836800000 && ms <= 4102444800000 ? ms : 0;
+}
+
+/**
+ * Resolve the publish/update timestamp (ms) of an individual episode.
+ * Falls back to epoch-ms encoded in episode ID for legacy episodes before explicit timestamps existed.
+ */
+export function getEpisodeTimestampMs(ep, fallbackTimeMs = 0) {
+  const explicitMs = getTimeMs(ep?.createdAt) || getTimeMs(ep?.updatedAt);
+  if (explicitMs > 0) return explicitMs;
+  const idMs = parseEpisodeIdTimestampMs(ep?.id || ep?.sourceId);
+  if (idMs > 0) return idMs;
+  return fallbackTimeMs;
+}
+
+/**
+ * Resolve the sorting timestamp (ms) for a video or series:
+ * only new uploads and newly added episodes bump a video back to Page 1
+ * (metadata edits or broken-link repairs updating `updatedAt` alone do not).
+ */
+export function getVideoBumpTimestampMs(video) {
+  if (!video) return 0;
+  const createdMs = getTimeMs(video.createdAt);
+  const explicitBumpMs = getTimeMs(video.lastEpisodeAt);
+  const isSeriesDoc = Boolean(video.isSeries && Array.isArray(video.episodes) && video.episodes.length > 0);
+  const latestEpMs = isSeriesDoc
+    ? video.episodes.reduce((max, ep) => Math.max(max, getEpisodeTimestampMs(ep)), 0)
+    : 0;
+  const legacySeriesUpdateMs =
+    !explicitBumpMs && isSeriesDoc && video.episodes.length > 1 ? getTimeMs(video.updatedAt) : 0;
+
+  return Math.max(explicitBumpMs, latestEpMs, legacySeriesUpdateMs, createdMs);
+}
+
 function pickBestThumbnail(items) {
   for (const item of items) {
     if (item?.thumbnail && typeof item.thumbnail === 'string' && !item.thumbnail.endsWith('.svg')) {
@@ -232,9 +272,14 @@ export function groupVideosIntoSeries(rawVideos = []) {
 
     const first = sorted[0].video;
     const latestTimestamp = sorted.reduce((max, e) => {
+      const ts = getVideoBumpTimestampMs(e.video);
+      return ts > max ? ts : max;
+    }, 0);
+    const latestUpdateTimestamp = sorted.reduce((max, e) => {
       const ts = Math.max(getTimeMs(e.video.updatedAt), getTimeMs(e.video.createdAt));
       return ts > max ? ts : max;
     }, 0);
+    const latestIso = latestTimestamp ? new Date(latestTimestamp).toISOString() : first.createdAt;
     const totalViews = sorted.reduce((sum, e) => sum + (Number(e.video.views) || 0), 0);
     const bestThumb = pickBestThumbnail(sorted.map((e) => e.video));
     const description =
@@ -247,7 +292,9 @@ export function groupVideosIntoSeries(rawVideos = []) {
       title: e.parsed.epLabel || `Tập ${idx + 1}`,
       originalTitle: e.video.title || '',
       videoUrl: e.video.videoUrl || e.video.streamtapeUrl || '',
-      thumbnail: e.video.thumbnail || bestThumb
+      thumbnail: e.video.thumbnail || bestThumb,
+      createdAt: e.video.createdAt || '',
+      updatedAt: e.video.updatedAt || e.video.createdAt || ''
     }));
 
     const sourceVideoIds = sorted
@@ -261,8 +308,9 @@ export function groupVideosIntoSeries(rawVideos = []) {
       thumbnail: bestThumb,
       description,
       views: totalViews,
-      createdAt: latestTimestamp ? new Date(latestTimestamp).toISOString() : first.createdAt,
-      updatedAt: latestTimestamp ? new Date(latestTimestamp).toISOString() : first.updatedAt,
+      createdAt: latestIso,
+      lastEpisodeAt: latestIso,
+      updatedAt: latestUpdateTimestamp ? new Date(latestUpdateTimestamp).toISOString() : first.updatedAt,
       isSeries: true,
       isAutoGrouped: true,
       seriesGroupKey: `${SERIES_KEY_PREFIX}${sorted[0].parsed.groupKey}`,

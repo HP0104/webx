@@ -24,6 +24,7 @@ import {
 } from '../../utils/videoUtils';
 import { VIDEO_CATEGORIES } from '../../constants/videoCategories';
 import { parseSeriesBatchText, shouldAutoFetchThumbnailOnBlur } from '../../utils/videoFormUtils';
+import { getEpisodeTimestampMs } from '../../utils/videoSeriesGrouping';
 
 const POPULAR_TAGS = ['18+', 'Không Che', 'Vietsub', 'Full HD', 'VAM', 'Cosplay', '3D Anime', '60FPS', 'AI Remaster'];
 const CATEGORIES = VIDEO_CATEGORIES;
@@ -200,7 +201,8 @@ function VideoForm({
       id: `ep_${Date.now()}_${nextEpNum}`,
       episodeNumber: nextEpNum,
       title: `Tập ${nextEpNum}`,
-      videoUrl: ''
+      videoUrl: '',
+      createdAt: new Date().toISOString()
     };
     setVideoData(prev => ({
       ...prev,
@@ -320,22 +322,56 @@ function VideoForm({
       if (!finalVideoUrl) return alert('Vui lòng nhập link video!');
     }
 
+    const nowIso = new Date().toISOString();
+    const { _initialEpisodeIds, ...cleanVideoData } = videoData;
+    const initialIds = new Set(Array.isArray(_initialEpisodeIds) ? _initialEpisodeIds : []);
+
+    let finalEpisodesWithDates = finalEpisodes;
+    if (isSeries) {
+      finalEpisodesWithDates = finalEpisodes.map((ep, idx) => {
+        if (ep.createdAt) return ep;
+        const epTimeMs = getEpisodeTimestampMs(ep);
+        if (epTimeMs > 0) {
+          return { ...ep, createdAt: new Date(epTimeMs).toISOString() };
+        }
+        return {
+          ...ep,
+          createdAt: idx === 0 && editingVideoId && cleanVideoData.createdAt ? cleanVideoData.createdAt : nowIso
+        };
+      });
+    }
+
+    const addedEpisode = Boolean(
+      isSeries && (
+        finalEpisodesWithDates.length > Math.max(initialIds.size, editingVideoId ? 1 : 0) ||
+        (initialIds.size > 0 && finalEpisodesWithDates.some(ep => ep.id && !initialIds.has(String(ep.id))))
+      )
+    );
+
     const data = {
-      ...videoData,
+      ...cleanVideoData,
       isSeries,
-      episodes: finalEpisodes,
-      totalEpisodes: isSeries ? finalEpisodes.length : 1,
+      episodes: finalEpisodesWithDates,
+      totalEpisodes: isSeries ? finalEpisodesWithDates.length : 1,
       videoUrl: finalVideoUrl,
       tags: typeof videoData.tags === 'string'
         ? videoData.tags.split(',').map(t => t.trim()).filter(Boolean)
         : videoData.tags || [],
       views: Number(videoData.views) || 0,
-      updatedAt: new Date().toISOString()
+      updatedAt: nowIso
     };
 
     if (!editingVideoId) {
-      data.createdAt = new Date().toISOString();
+      data.createdAt = nowIso;
+      data.lastEpisodeAt = nowIso;
+    } else if (addedEpisode) {
+      data.lastEpisodeAt = nowIso;
+    } else if (cleanVideoData.lastEpisodeAt) {
+      data.lastEpisodeAt = cleanVideoData.lastEpisodeAt;
     }
+
+    if (!data.createdAt) delete data.createdAt;
+    if (!data.lastEpisodeAt) delete data.lastEpisodeAt;
 
     onSaveVideo(data);
   };
@@ -401,7 +437,13 @@ function VideoForm({
                 setVideoData(prev => {
                   let eps = Array.isArray(prev.episodes) && prev.episodes.length > 0 ? prev.episodes : [];
                   if (eps.length === 0 && prev.videoUrl?.trim()) {
-                    eps = [{ id: `ep_${Date.now()}_1`, episodeNumber: 1, title: 'Tập 1', videoUrl: prev.videoUrl.trim() }];
+                    eps = [{
+                      id: `ep_${Date.now()}_1`,
+                      episodeNumber: 1,
+                      title: 'Tập 1',
+                      videoUrl: prev.videoUrl.trim(),
+                      createdAt: prev.createdAt || new Date().toISOString()
+                    }];
                   }
                   return { ...prev, isSeries: true, episodes: eps };
                 });

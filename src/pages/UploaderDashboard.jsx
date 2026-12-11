@@ -23,6 +23,7 @@ import VideoForm from '../components/Admin/VideoForm';
 import { getVideoThumbnail } from '../utils/videoUtils';
 import { VIDEO_CATEGORIES, getVideoCategoryBadgeLabel } from '../constants/videoCategories';
 import { buildEditableVideoData } from '../utils/videoFormUtils';
+import { getVideoBumpTimestampMs } from '../utils/videoSeriesGrouping';
 import { 
   uploadVideoToStreamHG,
   remoteUploadUrlToStreamHG,
@@ -162,9 +163,9 @@ function UploaderDashboard() {
     });
 
     if (sortBy === 'newest') {
-      result = [...result].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      result = [...result].sort((a, b) => getVideoBumpTimestampMs(b) - getVideoBumpTimestampMs(a));
     } else if (sortBy === 'oldest') {
-      result = [...result].sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+      result = [...result].sort((a, b) => getVideoBumpTimestampMs(a) - getVideoBumpTimestampMs(b));
     } else if (sortBy === 'views') {
       result = [...result].sort((a, b) => (b.views || 0) - (a.views || 0));
     }
@@ -902,7 +903,10 @@ function UploaderDashboard() {
                             {video.title}
                           </Link>
                           <div style={{ color: 'var(--color-text-muted)', fontSize: '0.75rem', marginTop: '0.2rem' }}>
-                            {video.createdAt ? new Date(video.createdAt).toLocaleDateString('vi-VN') : 'Gần đây'}
+                            {(() => {
+                              const bumpMs = getVideoBumpTimestampMs(video);
+                              return bumpMs > 0 ? new Date(bumpMs).toLocaleDateString('vi-VN') : 'Gần đây';
+                            })()}
                           </div>
                         </div>
                       </div>

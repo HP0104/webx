@@ -3,7 +3,7 @@ import { useParams, Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useAppContext } from '../App';
 import { Play, Eye, Calendar, Tag, Film, ArrowLeft, ChevronRight, Download, Loader2, Maximize, Minimize, RotateCcw, Server, Smartphone, Layers } from 'lucide-react';
 import { toEmbedUrl, getVideoThumbnail as getVideoThumbnailFromUtils, getDownloadUrl, isDirectVideo, getAlternateEmbedUrl, isTrustedEmbedUrl } from '../utils/videoUtils';
-import { groupVideosIntoSeries, resolveGroupedVideoById } from '../utils/videoSeriesGrouping';
+import { groupVideosIntoSeries, resolveGroupedVideoById, getEpisodeTimestampMs, getVideoBumpTimestampMs } from '../utils/videoSeriesGrouping';
 import { getSafeHttpUrl } from '../utils/urlUtils';
 import { getVideoCategoryBadgeLabel } from '../constants/videoCategories';
 import ErrorReportButton from '../components/ErrorReportButton';
@@ -102,10 +102,15 @@ function VideoDetailContent() {
   // Series / Episode state
   const [mountedTime] = useState(() => Date.now());
   const isSeries = Boolean(video?.isSeries && Array.isArray(video?.episodes) && video.episodes.length > 0);
-  const isRecentlyUpdated = Boolean(
-    video?.updatedAt && (mountedTime - new Date(video.updatedAt).getTime()) <= 48 * 3600 * 1000
-  );
+  const TWO_DAYS_MS = 48 * 3600 * 1000;
+  const createdTimeMs = video?.createdAt ? new Date(video.createdAt).getTime() : 0;
+  const bumpTimeMs = getVideoBumpTimestampMs(video);
+  const isRecentlyUpdated = bumpTimeMs > 0 && (mountedTime - bumpTimeMs) <= TWO_DAYS_MS;
   const episodes = useMemo(() => (video?.isSeries && Array.isArray(video?.episodes)) ? video.episodes : [], [video]);
+  const getEpTimeMs = (ep, idx) => getEpisodeTimestampMs(
+    ep,
+    idx === episodes.length - 1 && bumpTimeMs > createdTimeMs ? bumpTimeMs : createdTimeMs
+  );
 
   const [userEpisodeSelection, setUserEpisodeSelection] = useState(null);
   const selectedEpisodeIndex = userEpisodeSelection?.videoId === videoId ? userEpisodeSelection.index : null;
@@ -669,7 +674,7 @@ function VideoDetailContent() {
             display: 'grid',
             gridTemplateColumns: episodes.some(ep => (ep.title || '').length > 10 && !/^tập\s*\d+$/i.test((ep.title || '').trim()))
               ? 'repeat(auto-fill, minmax(135px, 1fr))'
-              : 'repeat(auto-fill, minmax(76px, 1fr))',
+              : 'repeat(auto-fill, minmax(92px, 1fr))',
             gap: '0.6rem',
             maxHeight: '320px',
             overflowY: 'auto',
@@ -678,6 +683,13 @@ function VideoDetailContent() {
             {episodes.map((ep, idx) => {
               const isActive = idx === currentEpisodeIndex;
               const epButtonLabel = ep.title || `Tập ${ep.episodeNumber || idx + 1}`;
+              const epTimeMs = getEpTimeMs(ep, idx);
+              const isEpRecent = epTimeMs > 0 && (mountedTime - epTimeMs) <= TWO_DAYS_MS;
+              const isEpNew = episodes.length > 1 && (
+                epTimeMs - createdTimeMs > 120000
+                  ? isEpRecent
+                  : (idx === episodes.length - 1 && isRecentlyUpdated)
+              );
               return (
                 <button
                   key={ep.id || idx}
@@ -700,13 +712,23 @@ function VideoDetailContent() {
                     boxShadow: isActive ? '0 0 12px rgba(0, 210, 211, 0.35)' : 'none',
                     transition: 'all 0.15s ease'
                   }}
-                  title={epButtonLabel}
+                  title={epTimeMs > 0 ? `${epButtonLabel} (${new Date(epTimeMs).toLocaleDateString('vi-VN')})` : epButtonLabel}
                 >
                   <span style={{ fontSize: '0.8rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.25rem', textAlign: 'center', lineHeight: 1.25 }}>
                     {isActive && <Play size={10} fill="#00d2d3" style={{ flexShrink: 0 }} />}
                     {epButtonLabel}
                   </span>
-                  {idx === episodes.length - 1 && isRecentlyUpdated && episodes.length > 1 && (
+                  {epTimeMs > 0 && (
+                    <span style={{
+                      fontSize: '0.65rem',
+                      color: isActive ? 'rgba(0, 210, 211, 0.85)' : 'var(--color-text-muted)',
+                      fontWeight: 500,
+                      lineHeight: 1.15
+                    }}>
+                      {new Date(epTimeMs).toLocaleDateString('vi-VN')}
+                    </span>
+                  )}
+                  {isEpNew && (
                     <span style={{
                       fontSize: '0.58rem',
                       background: 'linear-gradient(135deg, #ef4444 0%, #f97316 100%)',
@@ -757,12 +779,19 @@ function VideoDetailContent() {
               <Eye size={15} /> {video.views.toLocaleString()} lượt xem
             </span>
           )}
-          {video.createdAt && (
-            <span className="video-detail-meta-item">
-              <Calendar size={15} />
-              {new Date(video.createdAt).toLocaleDateString('vi-VN')}
-            </span>
-          )}
+          {(() => {
+            const activeEpTimeMs = isSeries && currentEp ? getEpTimeMs(currentEp, currentEpisodeIndex) : 0;
+            const displayMetaTimeMs = activeEpTimeMs || bumpTimeMs || createdTimeMs;
+            if (!displayMetaTimeMs) return null;
+            return (
+              <span className="video-detail-meta-item">
+                <Calendar size={15} />
+                {isSeries && activeEpTimeMs > 0
+                  ? `Cập nhật ${currentEp?.title || `Tập ${currentEpisodeIndex + 1}`}: ${new Date(activeEpTimeMs).toLocaleDateString('vi-VN')}`
+                  : new Date(displayMetaTimeMs).toLocaleDateString('vi-VN')}
+              </span>
+            );
+          })()}
         </div>
 
         {(() => {
