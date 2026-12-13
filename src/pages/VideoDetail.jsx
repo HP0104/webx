@@ -2,7 +2,7 @@ import { useEffect, useState, useRef, useMemo } from 'react';
 import { useParams, Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAppContext } from '../App';
 import { Play, Eye, Calendar, Tag, Film, ArrowLeft, ChevronRight, Download, Loader2, Maximize, Minimize, RotateCcw, Server, Smartphone, Layers } from 'lucide-react';
-import { toEmbedUrl, getVideoThumbnail as getVideoThumbnailFromUtils, getDownloadUrl, isDirectVideo, getAlternateEmbedUrl, isTrustedEmbedUrl } from '../utils/videoUtils';
+import { toEmbedUrl, getVideoThumbnail as getVideoThumbnailFromUtils, getDownloadUrl, isDirectVideo, getAlternateEmbedUrl, isTrustedEmbedUrl, extractStreamHGCode, resolveStreamHGBackupHls } from '../utils/videoUtils';
 import { groupVideosIntoSeries, resolveGroupedVideoById, getEpisodeTimestampMs, getVideoBumpTimestampMs } from '../utils/videoSeriesGrouping';
 import { getSafeHttpUrl } from '../utils/urlUtils';
 import { getVideoCategoryBadgeLabel } from '../constants/videoCategories';
@@ -39,6 +39,7 @@ function VideoDetailContent() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [currentServer, setCurrentServer] = useState('server1');
   const [reloadKey, setReloadKey] = useState(0);
+  const [server3Hls, setServer3Hls] = useState({ code: '', url: '', loading: false, error: '' });
 
   const toggleFullscreen = () => {
     const el = playerWrapperRef.current;
@@ -361,6 +362,36 @@ function VideoDetailContent() {
     }
   }, [video?.videoUrl, video?.streamtapeUrl]);
 
+  const singleRawUrl = !isSeries && video ? (video.videoUrl || video.streamtapeUrl) : '';
+  const singleStreamHgCode = useMemo(() => extractStreamHGCode(singleRawUrl), [singleRawUrl]);
+
+  useEffect(() => {
+    if (!isPlaying || currentServer !== 'server3' || isSeries || !singleStreamHgCode || isDirectVideo(singleRawUrl)) {
+      return;
+    }
+    let cancelled = false;
+    setServer3Hls({ code: singleStreamHgCode, url: '', loading: true, error: '' });
+    resolveStreamHGBackupHls(singleStreamHgCode, reloadKey > 0)
+      .then((hlsUrl) => {
+        if (!cancelled) {
+          setServer3Hls({ code: singleStreamHgCode, url: hlsUrl, loading: false, error: '' });
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setServer3Hls({
+            code: singleStreamHgCode,
+            url: '',
+            loading: false,
+            error: err?.message || 'Không thể nạp luồng HLS dự phòng.'
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isPlaying, currentServer, isSeries, singleStreamHgCode, singleRawUrl, reloadKey]);
+
   if (!video) {
     if (loadingVideos) {
       return (
@@ -529,6 +560,62 @@ function VideoDetailContent() {
                   autoPlay={true}
                   onEnded={() => {}}
                 />
+              ) : currentServer === 'server3' && singleStreamHgCode ? (
+                server3Hls.loading ? (
+                  <div style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    height: '100%',
+                    backgroundColor: 'rgba(13, 17, 23, 0.85)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '0.8rem',
+                    color: 'var(--color-text-light)'
+                  }}>
+                    <Loader2 size={36} style={{ animation: 'spin 1s linear infinite', color: 'var(--color-accent)' }} />
+                    <span style={{ fontSize: '0.9rem' }}>Đang nạp luồng HLS dự phòng (Server 3)...</span>
+                  </div>
+                ) : server3Hls.url && server3Hls.code === singleStreamHgCode ? (
+                  <NativeVideoPlayer
+                    src={server3Hls.url}
+                    poster={thumbnail}
+                    title={video.title}
+                    autoPlay={true}
+                    onEnded={() => {}}
+                  />
+                ) : (
+                  <div style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    height: '100%',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    backgroundColor: '#0d1117',
+                    color: '#ff6b6b',
+                    fontSize: '0.9rem',
+                    textAlign: 'center',
+                    padding: '1.5rem',
+                    gap: '0.8rem'
+                  }}>
+                    <span>{server3Hls.error || 'Không thể nạp luồng HLS dự phòng.'}</span>
+                    <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', justifyContent: 'center' }}>
+                      <button type="button" onClick={reloadPlayer} className="btn btn-outline" style={{ fontSize: '0.82rem', padding: '0.4rem 0.8rem' }}>
+                        Thử lại
+                      </button>
+                      <button type="button" onClick={() => switchServer('server1')} className="btn btn-primary" style={{ fontSize: '0.82rem', padding: '0.4rem 0.8rem' }}>
+                        Chuyển về Server 1
+                      </button>
+                    </div>
+                  </div>
+                )
               ) : isTrustedEmbedUrl(effectiveIframeSrc) ? (
                 <>
                   {iframeLoading && (
@@ -600,6 +687,16 @@ function VideoDetailContent() {
               >
                 <span>Server 2 (Vibuxer)</span>
               </button>
+              {singleStreamHgCode && (
+                <button
+                  type="button"
+                  className={`video-server-btn ${currentServer === 'server3' ? 'active' : ''}`}
+                  onClick={() => switchServer('server3')}
+                  title="Server 3 (HLS Dự phòng): Phát thẳng luồng gốc HLS không quảng cáo — dùng khi Server 1/2 gặp lỗi 232011"
+                >
+                  <span>Server 3 (HLS)</span>
+                </button>
+              )}
             </div>
 
             {/* Action Buttons */}

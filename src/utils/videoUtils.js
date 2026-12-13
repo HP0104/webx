@@ -434,3 +434,50 @@ export function getDownloadUrl(url) {
   }
   return dlUrl;
 }
+
+const STREAMHG_HLS_WORKER_URL = 'https://web18p-deloy.takarvn.workers.dev/api/streamhg-hls';
+const STREAMHG_HLS_CACHE_TTL_MS = 10 * 60 * 1000;
+const streamHgHlsCache = new Map();
+
+/**
+ * Extract StreamHG/HGCloud/Vibuxer filecode from a URL or iframe snippet.
+ */
+export function extractStreamHGCode(url) {
+  if (!url || typeof url !== 'string') return '';
+  if (!/(?:hgcloud|vibuxer|streamhg|hgstream|huntrexus)/i.test(url)) return '';
+  const parsed = parseVideoUrl(url);
+  if (parsed.provider === 'filemoon' && parsed.id) {
+    return parsed.id;
+  }
+  return '';
+}
+
+/**
+ * Resolve clean backup HLS (hls2) stream URL for a StreamHG filecode via Worker.
+ */
+export async function resolveStreamHGBackupHls(fileCode, forceRefresh = false) {
+  const code = String(fileCode || '').trim();
+  if (!code) {
+    throw new Error('Không tìm thấy mã video StreamHG.');
+  }
+
+  const cached = streamHgHlsCache.get(code);
+  if (!forceRefresh && cached && Date.now() - cached.fetchedAt < STREAMHG_HLS_CACHE_TTL_MS) {
+    return cached.hlsUrl;
+  }
+
+  const res = await fetch(`${STREAMHG_HLS_WORKER_URL}?code=${encodeURIComponent(code)}`);
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    data = null;
+  }
+
+  if (!res.ok || !data?.ok || !data?.hlsUrl) {
+    throw new Error(data?.error || `Worker trả về HTTP ${res.status}`);
+  }
+
+  streamHgHlsCache.set(code, { hlsUrl: data.hlsUrl, fetchedAt: Date.now() });
+  return data.hlsUrl;
+}

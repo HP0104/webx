@@ -15,7 +15,9 @@ import {
 import { 
   isDirectVideo, 
   getAlternateEmbedUrl,
-  isTrustedEmbedUrl
+  isTrustedEmbedUrl,
+  extractStreamHGCode,
+  resolveStreamHGBackupHls
 } from '../utils/videoUtils';
 import PreRollVideoAd from './PreRollVideoAd';
 import { ADS_CONFIG } from '../config/ads';
@@ -104,12 +106,33 @@ export default function SeamlessSeriesPlayer({
   // Reload key for iframes & manual direct stream retry
   const [reloadKey, setReloadKey] = useState(0);
   const lastHandledReloadKeyRef = useRef(0);
+  const resolvedHlsRef = useRef({});
+  const currentEpisodeIndexRef = useRef(currentEpisodeIndex);
+  currentEpisodeIndexRef.current = currentEpisodeIndex;
+  const currentServerRef = useRef(currentServer);
+  currentServerRef.current = currentServer;
 
-  // Safety Timeout: Tự động tắt loading spinner sau tối đa 4s để không bao giờ bị kẹt spinner
+  // Current active episode info
+  const currentEpisode = episodes[currentEpisodeIndex] || episodes[0];
+  const nextEpisode = episodes[currentEpisodeIndex + 1];
+  const prevEpisode = episodes[currentEpisodeIndex - 1];
+  const supportsServer3 = useMemo(
+    () => episodes.some((ep) => Boolean(extractStreamHGCode(ep?.videoUrl))),
+    [episodes]
+  );
+
+  // Helper to check if an episode should play via native HLS/HTML5 video player
+  const isDirect = useCallback((ep) => {
+    if (!ep?.videoUrl) return false;
+    if (isDirectVideo(ep.videoUrl)) return true;
+    return currentServer === 'server3' && Boolean(extractStreamHGCode(ep.videoUrl));
+  }, [currentServer]);
+
+  // Keep safety timeout hooks cleanly after currentEpisode state
   useEffect(() => {
     let t;
     if (isLoadingA) {
-      t = setTimeout(() => setIsLoadingA(false), 4000);
+      t = setTimeout(() => setIsLoadingA(false), 4500);
     }
     return () => clearTimeout(t);
   }, [isLoadingA]);
@@ -117,18 +140,10 @@ export default function SeamlessSeriesPlayer({
   useEffect(() => {
     let t;
     if (isLoadingB) {
-      t = setTimeout(() => setIsLoadingB(false), 4000);
+      t = setTimeout(() => setIsLoadingB(false), 4500);
     }
     return () => clearTimeout(t);
   }, [isLoadingB]);
-
-  // Current active episode info
-  const currentEpisode = episodes[currentEpisodeIndex] || episodes[0];
-  const nextEpisode = episodes[currentEpisodeIndex + 1];
-  const prevEpisode = episodes[currentEpisodeIndex - 1];
-
-  // Helper to check if an episode is a direct video
-  const isDirect = (ep) => ep?.videoUrl ? isDirectVideo(ep.videoUrl) : false;
 
   // -------------------------------------------------------------
   // Fullscreen Handler
@@ -253,6 +268,47 @@ export default function SeamlessSeriesPlayer({
     }
   }, []);
 
+  const loadEpisodeIntoSlot = useCallback(async ({
+    slotName,
+    ep,
+    epIndex,
+    videoEl,
+    hlsRefObj,
+    autoPlay,
+    setIsLoading,
+    setHasError,
+    forceReload = false
+  }) => {
+    if (!ep?.videoUrl || !videoEl) return;
+
+    if (isDirectVideo(ep.videoUrl)) {
+      initStream(slotName, videoEl, hlsRefObj, ep.videoUrl, autoPlay, setIsLoading, setHasError, forceReload);
+      return;
+    }
+
+    const code = extractStreamHGCode(ep.videoUrl);
+    if (currentServerRef.current !== 'server3' || !code) return;
+
+    if (!forceReload && resolvedHlsRef.current[code]) {
+      initStream(slotName, videoEl, hlsRefObj, resolvedHlsRef.current[code], autoPlay, setIsLoading, setHasError, false);
+      return;
+    }
+
+    setIsLoading(true);
+    setHasError(false);
+    try {
+      const hlsUrl = await resolveStreamHGBackupHls(code, forceReload);
+      resolvedHlsRef.current[code] = hlsUrl;
+      if (currentServerRef.current !== 'server3') return;
+      if (autoPlay && currentEpisodeIndexRef.current !== epIndex) return;
+      initStream(slotName, videoEl, hlsRefObj, hlsUrl, autoPlay, setIsLoading, setHasError, forceReload);
+    } catch (err) {
+      console.warn('[Server 3 HLS] Resolve failed:', err);
+      setIsLoading(false);
+      setHasError(true);
+    }
+  }, [initStream]);
+
   // -------------------------------------------------------------
   const preloadedEpRef = useRef(null);
 
@@ -274,7 +330,7 @@ export default function SeamlessSeriesPlayer({
     }
   }, [episodes, onEpisodeChange]);
 
-  // Keep track of when stream needs initialization on episode change
+  // Keep track of when stream needs initialization on episode or server change
   useEffect(() => {
     preloadedEpRef.current = null;
     if (!hasStarted) return;
@@ -284,24 +340,56 @@ export default function SeamlessSeriesPlayer({
       lastHandledReloadKeyRef.current = reloadKey;
     }
 
+    const activeEp = episodes[currentEpisodeIndex];
+    if (!activeEp || !isDirect(activeEp)) {
+      if (hlsRefA.current) {
+        hlsRefA.current.destroy();
+        hlsRefA.current = null;
+      }
+      if (hlsRefB.current) {
+        hlsRefB.current.destroy();
+        hlsRefB.current = null;
+      }
+      loadedSlotSourceRef.current = { A: null, B: null };
+      if (videoRefA.current && !videoRefA.current.paused) videoRefA.current.pause();
+      if (videoRefB.current && !videoRefB.current.paused) videoRefB.current.pause();
+      setHasErrorA(false);
+      setHasErrorB(false);
+      return;
+    }
+
     if (activeSlot === 'A') {
       if (videoRefB.current && !videoRefB.current.paused) {
         videoRefB.current.pause();
       }
-      const epA = episodes[currentEpisodeIndex];
-      if (epA && isDirect(epA)) {
-        initStream('A', videoRefA.current, hlsRefA, epA.videoUrl, true, setIsLoadingA, setHasErrorA, isManualReload);
-      }
+      loadEpisodeIntoSlot({
+        slotName: 'A',
+        ep: activeEp,
+        epIndex: currentEpisodeIndex,
+        videoEl: videoRefA.current,
+        hlsRefObj: hlsRefA,
+        autoPlay: true,
+        setIsLoading: setIsLoadingA,
+        setHasError: setHasErrorA,
+        forceReload: isManualReload
+      });
     } else {
       if (videoRefA.current && !videoRefA.current.paused) {
         videoRefA.current.pause();
       }
-      const epB = episodes[currentEpisodeIndex];
-      if (epB && isDirect(epB)) {
-        initStream('B', videoRefB.current, hlsRefB, epB.videoUrl, true, setIsLoadingB, setHasErrorB, isManualReload);
-      }
+      loadEpisodeIntoSlot({
+        slotName: 'B',
+        ep: activeEp,
+        epIndex: currentEpisodeIndex,
+        videoEl: videoRefB.current,
+        hlsRefObj: hlsRefB,
+        autoPlay: true,
+        setIsLoading: setIsLoadingB,
+        setHasError: setHasErrorB,
+        forceReload: isManualReload
+      });
     }
-  }, [currentEpisodeIndex, activeSlot, episodes, initStream, hasStarted, reloadKey]);
+  }, [currentEpisodeIndex, activeSlot, episodes, currentServer, isDirect, loadEpisodeIntoSlot, hasStarted, reloadKey]);
 
   // -------------------------------------------------------------
   // Double-Buffering Preloading Logic (Cách 2)
@@ -326,13 +414,31 @@ export default function SeamlessSeriesPlayer({
         // Standby slot is B
         setSlotBEpisodeIndex(nextIdx);
         if (nextEp && isDirect(nextEp)) {
-          initStream('B', videoRefB.current, hlsRefB, nextEp.videoUrl, false, setIsLoadingB, setHasErrorB);
+          loadEpisodeIntoSlot({
+            slotName: 'B',
+            ep: nextEp,
+            epIndex: nextIdx,
+            videoEl: videoRefB.current,
+            hlsRefObj: hlsRefB,
+            autoPlay: false,
+            setIsLoading: setIsLoadingB,
+            setHasError: setHasErrorB
+          });
         }
       } else {
         // Standby slot is A
         setSlotAEpisodeIndex(nextIdx);
         if (nextEp && isDirect(nextEp)) {
-          initStream('A', videoRefA.current, hlsRefA, nextEp.videoUrl, false, setIsLoadingA, setHasErrorA);
+          loadEpisodeIntoSlot({
+            slotName: 'A',
+            ep: nextEp,
+            epIndex: nextIdx,
+            videoEl: videoRefA.current,
+            hlsRefObj: hlsRefA,
+            autoPlay: false,
+            setIsLoading: setIsLoadingA,
+            setHasError: setHasErrorA
+          });
         }
       }
     }
@@ -555,11 +661,20 @@ export default function SeamlessSeriesPlayer({
             </div>
           )}
           {hasErrorA && activeSlot === 'A' && (
-            <div style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.85)', zIndex: 4, gap: '0.8rem', padding: '1rem' }}>
-              <p style={{ color: '#ff6b6b', margin: 0, fontSize: '0.9rem' }}>Nguồn phát gặp sự cố tải dữ liệu.</p>
-              <button onClick={() => setReloadKey(k => k + 1)} className="btn btn-outline" style={{ fontSize: '0.8rem', padding: '0.4rem 0.8rem', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
-                <RotateCcw size={14} /> Thử lại
-              </button>
+            <div style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.85)', zIndex: 4, gap: '0.8rem', padding: '1rem', textAlign: 'center' }}>
+              <p style={{ color: '#ff6b6b', margin: 0, fontSize: '0.9rem' }}>
+                {currentServer === 'server3' ? 'Không thể nạp luồng HLS dự phòng (Server 3).' : 'Nguồn phát gặp sự cố tải dữ liệu.'}
+              </p>
+              <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', justifyContent: 'center' }}>
+                <button type="button" onClick={() => setReloadKey(k => k + 1)} className="btn btn-outline" style={{ fontSize: '0.8rem', padding: '0.4rem 0.8rem', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                  <RotateCcw size={14} /> Thử lại
+                </button>
+                {currentServer === 'server3' && onServerChange && (
+                  <button type="button" onClick={() => onServerChange('server1')} className="btn btn-primary" style={{ fontSize: '0.8rem', padding: '0.4rem 0.8rem' }}>
+                    Chuyển về Server 1
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -615,11 +730,20 @@ export default function SeamlessSeriesPlayer({
             </div>
           )}
           {hasErrorB && activeSlot === 'B' && (
-            <div style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.85)', zIndex: 4, gap: '0.8rem', padding: '1rem' }}>
-              <p style={{ color: '#ff6b6b', margin: 0, fontSize: '0.9rem' }}>Nguồn phát gặp sự cố tải dữ liệu.</p>
-              <button onClick={() => setReloadKey(k => k + 1)} className="btn btn-outline" style={{ fontSize: '0.8rem', padding: '0.4rem 0.8rem', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
-                <RotateCcw size={14} /> Thử lại
-              </button>
+            <div style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.85)', zIndex: 4, gap: '0.8rem', padding: '1rem', textAlign: 'center' }}>
+              <p style={{ color: '#ff6b6b', margin: 0, fontSize: '0.9rem' }}>
+                {currentServer === 'server3' ? 'Không thể nạp luồng HLS dự phòng (Server 3).' : 'Nguồn phát gặp sự cố tải dữ liệu.'}
+              </p>
+              <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', justifyContent: 'center' }}>
+                <button type="button" onClick={() => setReloadKey(k => k + 1)} className="btn btn-outline" style={{ fontSize: '0.8rem', padding: '0.4rem 0.8rem', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                  <RotateCcw size={14} /> Thử lại
+                </button>
+                {currentServer === 'server3' && onServerChange && (
+                  <button type="button" onClick={() => onServerChange('server1')} className="btn btn-primary" style={{ fontSize: '0.8rem', padding: '0.4rem 0.8rem' }}>
+                    Chuyển về Server 1
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -712,6 +836,17 @@ export default function SeamlessSeriesPlayer({
               >
                 Server 2
               </button>
+              {supportsServer3 && (
+                <button
+                  type="button"
+                  className={`video-server-btn ${currentServer === 'server3' ? 'active' : ''}`}
+                  onClick={() => onServerChange('server3')}
+                  style={{ fontSize: '0.78rem', padding: '0.25rem 0.55rem' }}
+                  title="Server 3 (HLS Dự phòng): Phát thẳng luồng gốc không quảng cáo — dùng khi Server 1/2 gặp lỗi 232011"
+                >
+                  Server 3 (HLS)
+                </button>
+              )}
             </div>
           )}
 

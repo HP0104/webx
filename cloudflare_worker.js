@@ -1629,6 +1629,44 @@ export default {
       }
     }
 
+    if (url.pathname === "/api/streamhg-hls" && (request.method === "GET" || request.method === "OPTIONS")) {
+      const hlsCors = getCorsHeaders(request);
+      if (request.method === "OPTIONS") {
+        return new Response(null, { headers: hlsCors });
+      }
+      const referer = request.headers.get("Referer") || "";
+      const hasAllowedReferer = ALLOWED_ORIGINS.some(o => referer.startsWith(o));
+      if (!isOriginAllowed(request, env) && !hasAllowedReferer) {
+        return new Response(JSON.stringify({ ok: false, error: "Origin không được phép." }), {
+          status: 403,
+          headers: { ...hlsCors, "Content-Type": "application/json" }
+        });
+      }
+      const code = (url.searchParams.get("code") || "").trim();
+      if (!/^[a-zA-Z0-9_-]{6,32}$/.test(code)) {
+        return new Response(JSON.stringify({ ok: false, error: "Mã video StreamHG không hợp lệ." }), {
+          status: 400,
+          headers: { ...hlsCors, "Content-Type": "application/json" }
+        });
+      }
+      try {
+        const result = await resolveStreamHGBackupLinks(code);
+        return new Response(JSON.stringify(result), {
+          status: result.ok ? 200 : 502,
+          headers: {
+            ...hlsCors,
+            "Content-Type": "application/json",
+            ...(result.ok ? { "Cache-Control": "public, max-age=300" } : { "Cache-Control": "no-store" })
+          }
+        });
+      } catch (err) {
+        return new Response(JSON.stringify({ ok: false, error: err?.message || "Lỗi trích xuất luồng HLS." }), {
+          status: 502,
+          headers: { ...hlsCors, "Content-Type": "application/json" }
+        });
+      }
+    }
+
     if (url.pathname === "/api/trigger-rebuild" && (request.method === "POST" || request.method === "OPTIONS")) {
       const rebuildCors = getCorsHeaders(request);
       if (request.method === "OPTIONS") {
@@ -2000,6 +2038,66 @@ function escapeHtml(str) {
     .replace(/"/g, "&quot;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
+}
+
+function unpackDeanEdwards(html) {
+  const m = String(html || "").match(/eval\(function\(p,a,c,k,e,d\)\{[\s\S]*?\}\('([\s\S]*?)',\s*(\d+)\s*,\s*(\d+)\s*,\s*'([\s\S]*?)'\.split\('\|'\)/);
+  if (!m) return "";
+  const p = m[1].replace(/\\\\/g, "\u0000").replace(/\\'/g, "'").replace(/\u0000/g, "\\");
+  const a = parseInt(m[2], 10);
+  let c = parseInt(m[3], 10);
+  const k = m[4].split("|");
+  const toBase = (num, radix) => {
+    const prefix = num < radix ? "" : toBase(Math.floor(num / radix), radix);
+    const rem = num % radix;
+    return prefix + (rem > 35 ? String.fromCharCode(rem + 29) : rem.toString(36));
+  };
+  const dict = Object.create(null);
+  while (c--) {
+    const key = toBase(c, a);
+    dict[key] = k[c] || key;
+  }
+  return p.replace(/\b\w+\b/g, w => (Object.prototype.hasOwnProperty.call(dict, w) ? dict[w] : w));
+}
+
+async function resolveStreamHGBackupLinks(code) {
+  const embedUrl = `https://vibuxer.com/e/${code}`;
+  const res = await fetch(embedUrl, {
+    headers: {
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+      "Referer": "https://web18p.xyz/",
+      "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+    }
+  });
+  if (!res.ok) {
+    return { ok: false, error: `StreamHG trả về HTTP ${res.status}` };
+  }
+  const html = await res.text();
+  const unpacked = unpackDeanEdwards(html);
+  if (!unpacked) {
+    return { ok: false, error: "Không tìm thấy cấu hình luồng phát trên trang nguồn." };
+  }
+  const linksMatch = unpacked.match(/var\s+links\s*=\s*(\{[\s\S]*?\});/);
+  if (!linksMatch) {
+    return { ok: false, error: "Không đọc được danh sách luồng HLS từ nguồn." };
+  }
+  const links = JSON.parse(linksMatch[1]);
+  const rawHls2 = typeof links.hls2 === "string" ? links.hls2.trim() : "";
+  const rawHls4 = typeof links.hls4 === "string" ? links.hls4.trim() : "";
+  const hls2 = rawHls2.startsWith("http") ? rawHls2 : "";
+  const hls4 = rawHls4.startsWith("http") ? rawHls4 : (rawHls4.startsWith("/") ? `https://vibuxer.com${rawHls4}` : "");
+  const hlsUrl = hls2 || hls4;
+  if (!hlsUrl) {
+    return { ok: false, error: "Không tìm thấy liên kết HLS hợp lệ." };
+  }
+  return {
+    ok: true,
+    code,
+    sourceType: hls2 ? "hls2" : "hls4",
+    hlsUrl,
+    hls2,
+    hls4
+  };
 }
 
 function getVideoThumbnailHelper(rawUrl) {
