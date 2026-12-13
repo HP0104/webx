@@ -1651,6 +1651,10 @@ export default {
       }
       try {
         const result = await resolveStreamHGBackupLinks(code);
+        if (result.ok && result.hlsUrl) {
+          result.directHlsUrl = result.hlsUrl;
+          result.hlsUrl = `${url.origin}/api/streamhg-seg/master.m3u8?u=${encodeURIComponent(result.hlsUrl)}`;
+        }
         return new Response(JSON.stringify(result), {
           status: result.ok ? 200 : 502,
           headers: {
@@ -1664,6 +1668,30 @@ export default {
           status: 502,
           headers: { ...hlsCors, "Content-Type": "application/json" }
         });
+      }
+    }
+
+    if (
+      (url.pathname === "/api/streamhg-seg" || url.pathname === "/api/streamhg-seg/master.m3u8") &&
+      (request.method === "GET" || request.method === "OPTIONS")
+    ) {
+      const hlsCors = getCorsHeaders(request);
+      if (request.method === "OPTIONS") {
+        return new Response(null, { headers: hlsCors });
+      }
+      const referer = request.headers.get("Referer") || "";
+      const hasAllowedReferer = ALLOWED_ORIGINS.some(o => referer.startsWith(o));
+      if (!isOriginAllowed(request, env) && !hasAllowedReferer) {
+        return new Response("Forbidden origin", { status: 403, headers: hlsCors });
+      }
+      const targetUrl = (url.searchParams.get("u") || "").trim();
+      if (!isAllowedStreamHGProxyUrl(targetUrl)) {
+        return new Response("Invalid stream target", { status: 400, headers: hlsCors });
+      }
+      try {
+        return await proxyStreamHGAsset(targetUrl, url.origin, request, hlsCors);
+      } catch (err) {
+        return new Response(err?.message || "Proxy error", { status: 502, headers: hlsCors });
       }
     }
 
@@ -2098,6 +2126,74 @@ async function resolveStreamHGBackupLinks(code) {
     hls2,
     hls4
   };
+}
+
+function isAllowedStreamHGProxyUrl(targetUrl) {
+  if (!targetUrl || typeof targetUrl !== "string") return false;
+  return (
+    /^https:\/\/[a-z0-9.-]+\.cdn-centaurus\.com\/hls2\//i.test(targetUrl) ||
+    /^https:\/\/[a-z0-9.-]+\.(?:vibuxer\.com|hgcloud\.to)\/stream\//i.test(targetUrl)
+  );
+}
+
+async function proxyStreamHGAsset(targetUrl, workerOrigin, request, corsHeaders) {
+  const upstreamHeaders = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+    "Referer": "https://vibuxer.com/"
+  };
+  const range = request.headers.get("Range");
+  if (range) upstreamHeaders["Range"] = range;
+
+  const upstreamRes = await fetch(targetUrl, { headers: upstreamHeaders });
+  if (!upstreamRes.ok) {
+    return new Response(`Upstream HTTP ${upstreamRes.status}`, {
+      status: upstreamRes.status,
+      headers: { ...corsHeaders, "Cache-Control": "no-store" }
+    });
+  }
+
+  const ct = (upstreamRes.headers.get("Content-Type") || "").toLowerCase();
+  const isM3u8 = /\.m3u8(?:\?|$)/i.test(targetUrl) || ct.includes("mpegurl");
+  if (isM3u8) {
+    const rawPlaylist = await upstreamRes.text();
+    const toProxyUrl = (relOrAbs) => {
+      const abs = new URL(relOrAbs.trim(), targetUrl).toString();
+      return `${workerOrigin}/api/streamhg-seg?u=${encodeURIComponent(abs)}`;
+    };
+    const rewritten = rawPlaylist
+      .split(/\r?\n/)
+      .map((line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return line;
+        if (trimmed.startsWith("#")) {
+          return line.replace(/URI="([^"]+)"/g, (_, uri) => `URI="${toProxyUrl(uri)}"`);
+        }
+        return toProxyUrl(trimmed);
+      })
+      .join("\n");
+
+    return new Response(rewritten, {
+      status: 200,
+      headers: {
+        ...corsHeaders,
+        "Content-Type": "application/vnd.apple.mpegurl",
+        "Cache-Control": "public, max-age=180"
+      }
+    });
+  }
+
+  const passHeaders = new Headers(corsHeaders);
+  passHeaders.set("Content-Type", upstreamRes.headers.get("Content-Type") || "video/MP2T");
+  const cl = upstreamRes.headers.get("Content-Length");
+  if (cl) passHeaders.set("Content-Length", cl);
+  const cr = upstreamRes.headers.get("Content-Range");
+  if (cr) passHeaders.set("Content-Range", cr);
+  passHeaders.set("Cache-Control", "public, max-age=1800");
+
+  return new Response(upstreamRes.body, {
+    status: upstreamRes.status,
+    headers: passHeaders
+  });
 }
 
 function getVideoThumbnailHelper(rawUrl) {
