@@ -1439,10 +1439,7 @@ export default {
           return createGameSlug(title, id);
         });
 
-        const videos = videoDocs.map(doc => {
-          const parts = doc.name.split('/');
-          return parts[parts.length - 1];
-        });
+        const videos = dedupeVideoIdsForSitemap(videoDocs);
 
         const mangaList = mangaDocs.map(doc => {
           const parts = doc.name.split('/');
@@ -1470,11 +1467,6 @@ export default {
     <loc>https://web18p.xyz/privacy/</loc>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
-  </url>
-  <url>
-    <loc>https://web18p.xyz/llms.txt</loc>
-    <changefreq>weekly</changefreq>
-    <priority>0.8</priority>
   </url>
   <url>
     <loc>https://web18p.xyz/games/</loc>
@@ -1617,6 +1609,7 @@ export default {
             "Access-Control-Allow-Origin": corsHeaders["Access-Control-Allow-Origin"],
             "Vary": "Origin",
             "Content-Type": "application/xml; charset=utf-8",
+            "X-Robots-Tag": "noindex, follow",
             "Cache-Control": "public, max-age=3600"
           }
         });
@@ -2194,6 +2187,99 @@ async function proxyStreamHGAsset(targetUrl, workerOrigin, request, corsHeaders)
     status: upstreamRes.status,
     headers: passHeaders
   });
+}
+
+function normalizeSeriesTitleKey(str = "") {
+  return String(str || "")
+    .normalize("NFC")
+    .replace(/\s+/g, " ")
+    .replace(/[\s\-–:|.]+$/g, "")
+    .replace(/\s*[-–]\s*/g, " - ")
+    .trim()
+    .toLowerCase();
+}
+
+function parseSitemapSeriesInfo(rawTitle = "") {
+  const title = String(rawTitle || "").normalize("NFC").replace(/\s+/g, " ").trim();
+  if (!title) return null;
+  if (/\d+\s*[-–]\s*\d+\s*$/.test(title) && !/Mùa\s*\d+\s*\(\s*\d+\s*[-–]\s*\d+\s*\)\s*$/i.test(title)) {
+    return null;
+  }
+  const dauLa = title.match(/^(\d+)\s*\.\s*(?:hậu cung của ta ở đấu la|ta mở hậu cung ở đấu la)\s*[-–]\s*(.+)$/i);
+  if (dauLa) {
+    return { key: normalizeSeriesTitleKey("Hậu cung của ta ở Đấu La"), order: parseInt(dauLa[1], 10) };
+  }
+  const thien = title.match(/^(.+?)\s+(thượng|trung|hạ|chung)\s+thiên\b(.*)$/i);
+  if (thien) {
+    const stageMap = { "thượng": 1000, "trung": 2000, "hạ": 3000, "chung": 4000 };
+    let score = stageMap[thien[2].toLowerCase()] || 9000;
+    const tail = thien[3] || "";
+    if (/nửa sau/i.test(tail)) score += 200;
+    else if (/nửa đầu/i.test(tail)) score += 100;
+    const epM = tail.match(/(\d+)\s*$/);
+    return { key: normalizeSeriesTitleKey(thien[1]), order: score + (epM ? parseInt(epM[1], 10) : 1) };
+  }
+  const dual = title.match(/^(.+?)\s+phần\s*(\d+)\s*\|\s*(.+?)\s+\2(\s+\S.*)?$/i);
+  if (dual) {
+    const suffix = dual[4] ? ` ${dual[4].trim()}` : "";
+    return { key: normalizeSeriesTitleKey(`${dual[1]} | ${dual[3]}${suffix}`), order: parseInt(dual[2], 10) };
+  }
+  const thuongHa = title.match(/^(.+?)\s*\(\s*phần\s+(thượng|hạ)\s*\)\s*(\d*)\s*$/i);
+  if (thuongHa) {
+    const isHa = thuongHa[2].toLowerCase() === "hạ";
+    return { key: normalizeSeriesTitleKey(thuongHa[1]), order: (isHa ? 100 : 0) + (thuongHa[3] ? parseInt(thuongHa[3], 10) : 1) };
+  }
+  const season = title.match(/^(.+?)\s+Mùa\s*(\d+)\s*(.*)$/i);
+  if (season) {
+    return { key: normalizeSeriesTitleKey(season[1]), order: parseInt(season[2], 10) };
+  }
+  const explicit = title.match(/^(.+?)[\s._-]+(?:tập|tap|phần|phan|part|ep|episode|chương|chuong)\s*(\d+)[.\s]*$/i);
+  if (explicit && explicit[1].trim().length >= 3) {
+    return { key: normalizeSeriesTitleKey(explicit[1]), order: parseInt(explicit[2], 10) };
+  }
+  const numeric = title.match(/^(.+?)\s+(\d{1,3})[.\s]*$/);
+  if (numeric && numeric[1].trim().length >= 3) {
+    const epNum = parseInt(numeric[2], 10);
+    if (epNum >= 1 && epNum <= 500) {
+      return { key: normalizeSeriesTitleKey(numeric[1]), order: epNum };
+    }
+  }
+  return null;
+}
+
+function dedupeVideoIdsForSitemap(videoDocs = []) {
+  const resultIds = [];
+  const candidates = [];
+  for (const doc of videoDocs) {
+    const id = doc?.name ? doc.name.split("/").pop() : "";
+    if (!id) continue;
+    const f = doc.fields || {};
+    const isSeries = Boolean(f.isSeries?.booleanValue && (f.episodes?.arrayValue?.values || []).length > 0);
+    if (isSeries) {
+      resultIds.push(id);
+    } else {
+      const title = f.title?.stringValue || "";
+      const createdAt = f.createdAt?.stringValue || "";
+      candidates.push({ id, title, createdAt, parsed: parseSitemapSeriesInfo(title) });
+    }
+  }
+  const candidateKeys = new Set(candidates.map(c => c.parsed?.key).filter(Boolean));
+  const buckets = new Map();
+  for (const c of candidates) {
+    const key = c.parsed?.key || (candidateKeys.has(normalizeSeriesTitleKey(c.title)) ? normalizeSeriesTitleKey(c.title) : "");
+    const order = c.parsed ? c.parsed.order : 1;
+    if (key) {
+      if (!buckets.has(key)) buckets.set(key, []);
+      buckets.get(key).push({ ...c, order });
+    } else {
+      resultIds.push(c.id);
+    }
+  }
+  for (const entries of buckets.values()) {
+    entries.sort((a, b) => (a.order !== b.order ? a.order - b.order : String(a.createdAt).localeCompare(String(b.createdAt))));
+    resultIds.push(entries[0].id);
+  }
+  return resultIds;
 }
 
 function getVideoThumbnailHelper(rawUrl) {

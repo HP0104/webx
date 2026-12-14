@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile, copyFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import https from 'node:https';
+import { groupVideosIntoSeries } from '../src/utils/videoSeriesGrouping.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -310,6 +311,7 @@ function buildSemanticRootHtml(route, meta, { gameEntries, videoEntries, mangaEn
     const epList = Array.isArray(v.episodes) ? v.episodes : [];
     const catSlug = (v.category || 'all').toLowerCase();
     const catPath = `/videos/${encodeURIComponent(catSlug)}/`;
+    const tagsArr = Array.isArray(v.tags) ? v.tags.filter(Boolean) : [];
     const epSection =
       v.isSeries && epList.length > 0
         ? `<section style="margin-top: 1.25rem;"><h2>Danh sách tập (${epList.length} tập)</h2><ul>${epList
@@ -323,8 +325,9 @@ function buildSemanticRootHtml(route, meta, { gameEntries, videoEntries, mangaEn
     mainBody = `
         <h1 style="font-size:1.8rem;margin-bottom:1rem;">${escapeHtml(v.title || meta.title)}</h1>
         ${imageTag}
-        <p style="color:#9ca3af;">Danh mục: <a href="${escapeHtml(catPath)}">${escapeHtml((v.category || 'all').toUpperCase())}</a>${v.isSeries ? ` | Phim bộ (${epList.length} tập)` : ''}</p>
+        <p style="color:#9ca3af;">Danh mục: <a href="${escapeHtml(catPath)}">${escapeHtml((v.category || 'all').toUpperCase())}</a>${v.isSeries ? ` | Phim bộ (${epList.length} tập)` : ' | Phim lẻ HD'}</p>
         <p style="font-size:1.05rem;line-height:1.7;color:#d1d5db;">${fullDesc}</p>
+        <p style="font-size:0.95rem;line-height:1.65;color:#9ca3af;">Xem phim ${escapeHtml(v.title || '')} bản đẹp trực tuyến trên WEB18P với trình phát tốc độ cao và đa máy chủ dự phòng.${tagsArr.length ? ` Từ khóa: ${escapeHtml(tagsArr.join(', '))}.` : ''}</p>
         ${epSection}
         ${renderLinkList('Video & Phim Liên Quan', relatedVideos)}`;
   } else if (meta.type === 'manga' && meta.data) {
@@ -379,11 +382,12 @@ function buildSemanticRootHtml(route, meta, { gameEntries, videoEntries, mangaEn
 
   return `
   <div id="root">
-    <div class="web18p-boot-splash" aria-hidden="true" style="position:fixed;inset:0;z-index:9999;background:#0a0a0c;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;font-family:system-ui,-apple-system,sans-serif;">
+    <div class="web18p-boot-splash" aria-hidden="true" style="position:fixed;inset:0;z-index:9999;background:#0a0a0c;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;font-family:system-ui,-apple-system,sans-serif;">
       <div style="width:38px;height:38px;border:3px solid rgba(255,255,255,0.12);border-top-color:#00d2d3;border-radius:50%;animation:web18p-spin 0.8s linear infinite;"></div>
       <span style="font-size:0.95rem;font-weight:700;letter-spacing:1.5px;color:#e2e8f0;">WEB18P</span>
     </div>
-    <div class="web18p-seo-fallback" style="max-height:100vh;overflow:hidden;">
+    <script>(function(){try{if(!/bot|googlebot|bingbot|yandex|duckduckbot|slurp|crawler|spider/i.test(navigator.userAgent)){var s=document.querySelector('.web18p-boot-splash');if(s)s.style.display='flex';}}catch(e){}})();</script>
+    <div class="web18p-seo-fallback">
     ${navHtml}
     <main style="max-width:1200px;margin:0 auto;padding:1.5rem;color:#f3f4f6;font-family:system-ui,-apple-system,sans-serif;">
       ${mainBody}
@@ -438,12 +442,19 @@ async function run() {
     gameEntries.push({ route, href: `${route}/`, label: game.title || slug, note: game.platform || '' });
   }
 
-  // Videos
-  for (const video of videos) {
+  // Videos (grouped into series so multi-episode series share one canonical URL in sitemap)
+  const groupedVideos = groupVideosIntoSeries(videos);
+  const secondaryEpisodeRoutes = [];
+  for (const video of groupedVideos) {
     const route = `/video/${video.id}`;
+    const rawDesc = cleanDescription(video.description);
+    const epCountNote = video.isSeries && Array.isArray(video.episodes) ? ` (${video.episodes.length} tập)` : '';
+    const enrichedDesc = rawDesc && rawDesc.length >= 60
+      ? rawDesc
+      : `Xem phim ${video.title || ''}${epCountNote} chất lượng cao trên WEB18P${rawDesc ? ` - ${rawDesc}` : ''}. Hỗ trợ đa máy chủ phát ổn định, không gián đoạn.`;
     routeMeta[route] = {
       title: `${video.title || 'Phim'} | WEB18P`,
-      description: cleanDescription(video.description) || `Xem video ${video.title || ''} chất lượng cao trên WEB18P.`,
+      description: cleanDescription(enrichedDesc),
       image: resolveVideoThumbnail(video),
       type: 'video',
       data: video
@@ -455,6 +466,19 @@ async function run() {
       category: video.category || 'all',
       note: video.isSeries && Array.isArray(video.episodes) ? `${video.episodes.length} tập` : ''
     });
+
+    if (Array.isArray(video.sourceVideoIds) && video.sourceVideoIds.length > 1) {
+      for (const epId of video.sourceVideoIds) {
+        const epIdStr = String(epId || '');
+        if (epIdStr && epIdStr !== String(video.id)) {
+          secondaryEpisodeRoutes.push({
+            route: `/video/${epIdStr}`,
+            canonicalRoute: route,
+            meta: routeMeta[route]
+          });
+        }
+      }
+    }
   }
 
   // Manga
@@ -476,15 +500,16 @@ async function run() {
   const allRoutes = Object.keys(routeMeta);
   console.log(`[SEO Generator] Total routes to generate: ${allRoutes.length}`);
 
-  const buildRouteHtml = (route) => {
-    const meta = routeMeta[route] || {
+  const buildRouteHtml = (route, options = {}) => {
+    const meta = options.metaOverride || routeMeta[route] || {
       title: 'WEB18P',
       description: 'WEB18P - Kho game Việt hóa và Phim.',
       image: 'https://web18p.xyz/favicon.svg',
       type: 'website'
     };
 
-    const canonical = `${siteUrl}${route === '/' ? '/' : `${route}/`}`;
+    const canonicalRoute = options.canonicalRoute || route;
+    const canonical = `${siteUrl}${canonicalRoute === '/' ? '/' : `${canonicalRoute}/`}`;
     const escapedTitle = escapeHtml(meta.title);
     const escapedDescription = escapeHtml(meta.description);
     const escapedCanonical = escapeHtml(canonical);
@@ -586,6 +611,19 @@ async function run() {
     const routeDir = path.join(distDir, route);
     await mkdir(routeDir, { recursive: true });
     await writeFile(path.join(routeDir, 'index.html'), buildRouteHtml(route), 'utf8');
+    generatedCount++;
+  }
+  for (const sec of secondaryEpisodeRoutes) {
+    const routeDir = path.join(distDir, sec.route);
+    await mkdir(routeDir, { recursive: true });
+    const secHtml = buildRouteHtml(sec.route, {
+      canonicalRoute: sec.canonicalRoute,
+      metaOverride: sec.meta
+    }).replace(
+      /<meta\s+name="robots"\s+content="[^"]*"\s*\/?>/i,
+      '<meta name="robots" content="noindex, follow" />'
+    );
+    await writeFile(path.join(routeDir, 'index.html'), secHtml, 'utf8');
     generatedCount++;
   }
   for (const route of spaOnlyRoutes) {

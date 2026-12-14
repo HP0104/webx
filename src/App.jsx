@@ -130,6 +130,7 @@ function PageTitle({ games = [], videos = [], manga = [] }) {
       if (currentVideo) {
         pageTitle = currentVideo.title || 'Chi Tiết Phim';
         description = currentVideo.description || `Xem video ${currentVideo.title || ''} chất lượng cao trên WEB18P.`;
+        if (currentVideo.id) canonicalPath = `/video/${currentVideo.id}`;
         const thumb = currentVideo.thumbnail || getVideoThumbnail(currentVideo.videoUrl || currentVideo.streamtapeUrl);
         if (thumb) ogImage = thumb;
       } else {
