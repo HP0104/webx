@@ -25,11 +25,6 @@ export function parseVideoSeriesTitle(rawTitle = '') {
   const title = String(rawTitle || '').normalize('NFC').replace(/\s+/g, ' ').trim();
   if (!title) return null;
 
-  // Do not treat episode-range compilations like "01-11", "1-10", "01-9" as a single trailing episode number
-  if (/\d+\s*[-–]\s*\d+\s*$/.test(title) && !/Mùa\s*\d+\s*\(\s*\d+\s*[-–]\s*\d+\s*\)\s*$/i.test(title)) {
-    return null;
-  }
-
   // 1. "1.Hậu cung của ta ở Đấu La - Phần ..." / "3.Ta mở hậu cung ở Đấu La - Phần ..."
   const dauLaMatch = title.match(/^(\d+)\s*\.\s*(?:hậu cung của ta ở đấu la|ta mở hậu cung ở đấu la)\s*[-–]\s*(.+)$/i);
   if (dauLaMatch) {
@@ -110,6 +105,26 @@ export function parseVideoSeriesTitle(rawTitle = '') {
       sortOrder: seasonNum,
       epLabel: `Mùa ${seasonNum}${extra ? ` ${extra}` : ''}`
     };
+  }
+
+  // 5b. Episode-range compilation: "... 1-10", "... 1-10 1080", "... Tập 11-15", "... 16-20"
+  // Singletons with no sibling range/episode remain standalone automatically after grouping.
+  const titleNoQuality = title
+    .replace(/(?:[\s._-]+(?:1080p?|720p?|2160p?|480p?|360p?|4k|8k|hd|fhd|uhd|hevc|x264|x265|h264|h265))+$/i, '')
+    .trim();
+  const rangeMatch = titleNoQuality.match(/^(.+?)(?:[\s._-]+(?:tập|tap|phần|phan|part|ep|episode|chương|chuong))?[\s._-]+(\d{1,3})\s*[-–]\s*(\d{1,3})[.\s]*$/i);
+  if (rangeMatch && rangeMatch[1].trim().length >= 3) {
+    const startNum = parseInt(rangeMatch[2], 10);
+    const endNum = parseInt(rangeMatch[3], 10);
+    if (startNum >= 1 && startNum < endNum && endNum <= 500) {
+      const baseTitle = cleanDisplayBaseTitle(rangeMatch[1]);
+      return {
+        groupKey: normalizeKey(baseTitle),
+        baseTitle,
+        sortOrder: startNum + endNum / 10000,
+        epLabel: `Tập ${startNum}-${endNum}`
+      };
+    }
   }
 
   // 6. Standard explicit marker at end: "... Tập 1", "... Phần 2", "... Chương 3", "... Ep 04"

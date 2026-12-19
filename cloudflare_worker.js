@@ -2202,9 +2202,6 @@ function normalizeSeriesTitleKey(str = "") {
 function parseSitemapSeriesInfo(rawTitle = "") {
   const title = String(rawTitle || "").normalize("NFC").replace(/\s+/g, " ").trim();
   if (!title) return null;
-  if (/\d+\s*[-–]\s*\d+\s*$/.test(title) && !/Mùa\s*\d+\s*\(\s*\d+\s*[-–]\s*\d+\s*\)\s*$/i.test(title)) {
-    return null;
-  }
   const dauLa = title.match(/^(\d+)\s*\.\s*(?:hậu cung của ta ở đấu la|ta mở hậu cung ở đấu la)\s*[-–]\s*(.+)$/i);
   if (dauLa) {
     return { key: normalizeSeriesTitleKey("Hậu cung của ta ở Đấu La"), order: parseInt(dauLa[1], 10) };
@@ -2232,6 +2229,17 @@ function parseSitemapSeriesInfo(rawTitle = "") {
   const season = title.match(/^(.+?)\s+Mùa\s*(\d+)\s*(.*)$/i);
   if (season) {
     return { key: normalizeSeriesTitleKey(season[1]), order: parseInt(season[2], 10) };
+  }
+  const titleNoQuality = title
+    .replace(/(?:[\s._-]+(?:1080p?|720p?|2160p?|480p?|360p?|4k|8k|hd|fhd|uhd|hevc|x264|x265|h264|h265))+$/i, "")
+    .trim();
+  const rangeMatch = titleNoQuality.match(/^(.+?)(?:[\s._-]+(?:tập|tap|phần|phan|part|ep|episode|chương|chuong))?[\s._-]+(\d{1,3})\s*[-–]\s*(\d{1,3})[.\s]*$/i);
+  if (rangeMatch && rangeMatch[1].trim().length >= 3) {
+    const startNum = parseInt(rangeMatch[2], 10);
+    const endNum = parseInt(rangeMatch[3], 10);
+    if (startNum >= 1 && startNum < endNum && endNum <= 500) {
+      return { key: normalizeSeriesTitleKey(rangeMatch[1]), order: startNum + endNum / 10000 };
+    }
   }
   const explicit = title.match(/^(.+?)[\s._-]+(?:tập|tap|phần|phan|part|ep|episode|chương|chuong)\s*(\d+)[.\s]*$/i);
   if (explicit && explicit[1].trim().length >= 3) {
