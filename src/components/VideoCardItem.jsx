@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { Play, Eye, Calendar, Tag, Film, Layers, Flame, Sparkles } from 'lucide-react';
 import { getVideoThumbnail, toEmbedUrl } from '../utils/videoUtils';
@@ -10,36 +10,90 @@ export default function VideoCardItem({ video }) {
   const rawUrl = video.videoUrl || video.streamtapeUrl;
   const rawThumbnail = video.thumbnail || getVideoThumbnail(rawUrl);
 
-  // Build ordered thumbnail candidates (prefer high-res, fall back to _t variant if needed)
+  // Build ordered thumbnail candidates: prefer fast CDN covers, then huntrexus variants & sibling episodes
   const thumbnailCandidates = useMemo(() => {
-    if (!rawThumbnail) return [];
-    const list = [];
-    const upgraded = rawThumbnail.match(/_t\.(jpg|jpeg|png|webp)$/i)
-      ? rawThumbnail.replace(/_t\.(jpg|jpeg|png|webp)$/i, '.$1')
-      : rawThumbnail;
-    list.push(upgraded);
-    if (upgraded !== rawThumbnail) {
-      list.push(rawThumbnail);
-    } else {
-      const huntrexusMatch = upgraded.match(/^(https?:\/\/huntrexus\.com\/[a-zA-Z0-9_-]+)\.(jpg|jpeg|png|webp)$/i);
-      if (huntrexusMatch) {
-        list.push(`${huntrexusMatch[1]}_t.${huntrexusMatch[2]}`);
+    const preferred = [];
+    const fallback = [];
+    const seen = new Set();
+    const isValidThumb = (u) =>
+      typeof u === 'string' && u.trim().length > 0 && !u.trim().toLowerCase().endsWith('.svg');
+    const isHuntrexus = (u) => /huntrexus\.com/i.test(u);
+    const pushUnique = (arr, u) => {
+      const clean = u?.trim();
+      if (!clean || seen.has(clean)) return;
+      seen.add(clean);
+      arr.push(clean);
+    };
+
+    if (isValidThumb(rawThumbnail)) {
+      if (isHuntrexus(rawThumbnail)) {
+        const upgraded = rawThumbnail.replace(/(?:_xt|_t)\.(jpg|jpeg|png|webp)$/i, '.$1');
+        const match = upgraded.match(/^(https?:\/\/huntrexus\.com\/[a-zA-Z0-9_-]+)\.(jpg|jpeg|png|webp)$/i);
+        if (match) {
+          pushUnique(fallback, `${match[1]}.${match[2]}`);
+          pushUnique(fallback, `${match[1]}_xt.${match[2]}`);
+          pushUnique(fallback, `${match[1]}_t.${match[2]}`);
+        } else {
+          pushUnique(fallback, upgraded);
+          pushUnique(fallback, rawThumbnail);
+        }
+      } else {
+        pushUnique(preferred, rawThumbnail);
       }
     }
-    return list;
-  }, [rawThumbnail]);
 
-  const [prevRawThumbnail, setPrevRawThumbnail] = useState(rawThumbnail);
+    if (Array.isArray(video.episodes) && video.episodes.length > 0) {
+      let siblingHuntrexusCount = 0;
+      for (const ep of video.episodes.slice(0, 4)) {
+        const epThumb = ep?.thumbnail || ep?.thumbnailUrl || getVideoThumbnail(ep?.videoUrl);
+        if (!isValidThumb(epThumb)) continue;
+        if (!isHuntrexus(epThumb)) {
+          pushUnique(preferred, epThumb);
+        } else if (siblingHuntrexusCount < 3) {
+          const upgraded = epThumb.replace(/(?:_xt|_t)\.(jpg|jpeg|png|webp)$/i, '.$1');
+          if (!seen.has(upgraded)) {
+            pushUnique(fallback, upgraded);
+            siblingHuntrexusCount += 1;
+          }
+        }
+      }
+    }
+
+    return [...preferred, ...fallback];
+  }, [rawThumbnail, video.episodes]);
+
+  const hasHuntrexusCandidate = useMemo(
+    () => thumbnailCandidates.some((u) => /huntrexus\.com/i.test(u)),
+    [thumbnailCandidates]
+  );
+
+  const thumbKey = `${video.id || ''}|${rawThumbnail || ''}`;
+  const [prevThumbKey, setPrevThumbKey] = useState(thumbKey);
   const [candidateIndex, setCandidateIndex] = useState(0);
+  const [retryRound, setRetryRound] = useState(0);
   const [imgStatus, setImgStatus] = useState(() => (thumbnailCandidates.length > 0 ? 'loading' : 'error'));
 
-  if (prevRawThumbnail !== rawThumbnail) {
-    setPrevRawThumbnail(rawThumbnail);
+  if (prevThumbKey !== thumbKey) {
+    setPrevThumbKey(thumbKey);
     setCandidateIndex(0);
+    setRetryRound(0);
     setImgStatus(thumbnailCandidates.length > 0 ? 'loading' : 'error');
   }
 
-  const activeThumbnail = thumbnailCandidates[candidateIndex] || null;
+  const rawCandidate = thumbnailCandidates[candidateIndex] || null;
+  const activeThumbnail = rawCandidate && retryRound > 0 && /huntrexus\.com/i.test(rawCandidate)
+    ? `${rawCandidate}${rawCandidate.includes('?') ? '&' : '?'}r=${retryRound}`
+    : rawCandidate;
+
+  useEffect(() => {
+    if (imgStatus !== 'error' || retryRound >= 1 || !hasHuntrexusCandidate) return;
+    const timer = setTimeout(() => {
+      setRetryRound(1);
+      setCandidateIndex(0);
+      setImgStatus('loading');
+    }, 2500);
+    return () => clearTimeout(timer);
+  }, [imgStatus, retryRound, hasHuntrexusCandidate]);
 
   const handleImageError = () => {
     if (candidateIndex + 1 < thumbnailCandidates.length) {

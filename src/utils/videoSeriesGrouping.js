@@ -206,8 +206,20 @@ export function getVideoBumpTimestampMs(video) {
 
 function pickBestThumbnail(items) {
   for (const item of items) {
-    if (item?.thumbnail && typeof item.thumbnail === 'string' && !item.thumbnail.endsWith('.svg')) {
-      return item.thumbnail;
+    const thumb = item?.thumbnail;
+    if (
+      thumb &&
+      typeof thumb === 'string' &&
+      !thumb.trim().toLowerCase().endsWith('.svg') &&
+      !/huntrexus\.com/i.test(thumb)
+    ) {
+      return thumb;
+    }
+  }
+  for (const item of items) {
+    const thumb = item?.thumbnail;
+    if (thumb && typeof thumb === 'string' && !thumb.trim().toLowerCase().endsWith('.svg')) {
+      return thumb;
     }
   }
   return items[0]?.thumbnail || '';
