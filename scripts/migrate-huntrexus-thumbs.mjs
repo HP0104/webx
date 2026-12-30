@@ -20,9 +20,10 @@ function parseArgs(argv) {
   const args = {
     dryRun: false,
     limit: 0,
-    timeoutMs: 15000,
+    timeoutMs: 25000,
     retries: 2,
     delayMs: 400,
+    concurrency: 4,
     configPath: DEFAULT_CONFIG_PATH,
     uploadKey: (process.env.UPLOAD_API_KEY || '').trim()
   };
@@ -33,11 +34,14 @@ function parseArgs(argv) {
     else if (a === '--limit' && argv[i + 1]) {
       args.limit = Math.max(0, Number(argv[++i]) || 0);
     } else if (a === '--timeout-ms' && argv[i + 1]) {
-      args.timeoutMs = Math.max(2000, Number(argv[++i]) || 15000);
+      args.timeoutMs = Math.max(2000, Number(argv[++i]) || 25000);
     } else if (a === '--retries' && argv[i + 1]) {
-      args.retries = Math.max(0, Number(argv[++i]) || 2);
+      const n = Number(argv[++i]);
+      args.retries = Number.isFinite(n) && n >= 0 ? n : 2;
     } else if (a === '--delay-ms' && argv[i + 1]) {
       args.delayMs = Math.max(0, Number(argv[++i]) || 400);
+    } else if (a === '--concurrency' && argv[i + 1]) {
+      args.concurrency = Math.max(1, Math.min(10, Number(argv[++i]) || 4));
     } else if (a === '--config' && argv[i + 1]) {
       args.configPath = argv[++i];
     } else if (a === '--upload-key' && argv[i + 1]) {
@@ -128,7 +132,12 @@ async function tryDownloadImage(imgUrl, timeoutMs, retries) {
     try {
       const res = await fetchWithTimeout(
         imgUrl,
-        { headers: { 'User-Agent': USER_AGENT, Referer: 'https://web18p.xyz/' } },
+        {
+          headers: {
+            'User-Agent': USER_AGENT,
+            Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+          }
+        },
         timeoutMs
       );
       if (res.ok) {
@@ -212,37 +221,47 @@ function getExtensionForContentType(ct) {
 
 async function uploadToTelegramCdn(buffer, contentType, label, uploadKey) {
   const ext = getExtensionForContentType(contentType || 'image/jpeg');
-  const form = new FormData();
-  form.append('file', new Blob([buffer], { type: contentType || 'image/jpeg' }), `thumb.${ext}`);
-  form.append('manga_title', 'thumb');
-  form.append('chapter', String(label || 'video').slice(0, 120));
-  form.append('page_index', '1');
-  form.append('total_pages', '1');
 
-  const res = await fetchWithTimeout(
-    `${CDN_BASE}/upload`,
-    {
-      method: 'POST',
-      headers: {
-        'X-Upload-Key': uploadKey,
-        'User-Agent': 'WebX-ThumbMigrator/1.0'
+  for (let attempt = 0; attempt <= 1; attempt += 1) {
+    const form = new FormData();
+    form.append('file', new Blob([buffer], { type: contentType || 'image/jpeg' }), `thumb.${ext}`);
+    form.append('manga_title', 'thumb');
+    form.append('chapter', String(label || 'video').slice(0, 120));
+    form.append('page_index', '1');
+    form.append('total_pages', '1');
+
+    const res = await fetchWithTimeout(
+      `${CDN_BASE}/upload`,
+      {
+        method: 'POST',
+        headers: {
+          'X-Upload-Key': uploadKey,
+          'User-Agent': 'WebX-ThumbMigrator/1.0'
+        },
+        body: form
       },
-      body: form
-    },
-    35000
-  );
+      35000
+    );
 
-  let data = null;
-  try {
-    data = await res.json();
-  } catch {
-    data = null;
-  }
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
 
-  if (!res.ok || !data?.success || !data?.url) {
+    if (res.ok && data?.success && data?.url) {
+      return data.url;
+    }
+
+    const isTransient = res.status === 429 || res.status >= 500;
+    if (attempt === 0 && isTransient) {
+      await sleep(3000);
+      continue;
+    }
+
     throw new Error(data?.error || `CDN upload HTTP ${res.status}`);
   }
-  return data.url;
 }
 
 function fromFirestoreValue(val) {
@@ -417,7 +436,7 @@ async function patchVideoThumbnail(videoId, fieldsToPatch, authState) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   console.log(
-    `[Migrate Thumbs] dryRun=${args.dryRun} | limit=${args.limit || 'all'} | timeoutMs=${args.timeoutMs} | retries=${args.retries} | delayMs=${args.delayMs}`
+    `[Migrate Thumbs] dryRun=${args.dryRun} | limit=${args.limit || 'all'} | timeoutMs=${args.timeoutMs} | retries=${args.retries} | delayMs=${args.delayMs} | concurrency=${args.concurrency}`
   );
 
   const videos = await fetchAllVideos();
@@ -496,97 +515,146 @@ async function main() {
   const failed = [];
   const uploadedUrlCache = new Map();
 
-  for (let i = 0; i < batch.length; i += 1) {
-    const { video, videoCode, needsDocThumb, epHits } = batch[i];
-    const patchFields = {};
-    let hadError = false;
-    let errorMsg = '';
+  for (let chunkStart = 0; chunkStart < batch.length; chunkStart += args.concurrency) {
+    const chunk = batch.slice(chunkStart, chunkStart + args.concurrency);
 
-    try {
-      if (needsDocThumb) {
-        const cacheKey = video.thumbnail || (videoCode ? `code:${videoCode}` : '');
-        let cdnUrl = cacheKey ? uploadedUrlCache.get(cacheKey) : '';
-        if (!cdnUrl) {
-          const dl = await downloadHuntrexusImage(video.thumbnail || '', videoCode, {
-            timeoutMs: args.timeoutMs,
-            retries: args.retries
-          });
-          if (!dl.ok) {
-            hadError = true;
-            errorMsg = `docThumb download fail: ${dl.reason}`;
-          } else {
-            cdnUrl = await uploadToTelegramCdn(dl.buffer, dl.contentType, video.title || video.id, args.uploadKey);
-            if (cacheKey) uploadedUrlCache.set(cacheKey, cdnUrl);
-            if (args.delayMs > 0) await sleep(args.delayMs);
+    // Pre-fetch huntrexus images in parallel within the chunk while keeping Telegram uploads serialized
+    const prefetched = await Promise.all(
+      chunk.map(async (item) => {
+        const { video, videoCode, needsDocThumb, epHits } = item;
+        let docDl = null;
+        const epDls = new Map();
+
+        if (needsDocThumb) {
+          const cacheKey = video.thumbnail || (videoCode ? `code:${videoCode}` : '');
+          if (!cacheKey || !uploadedUrlCache.has(cacheKey)) {
+            docDl = await downloadHuntrexusImage(video.thumbnail || '', videoCode, {
+              timeoutMs: args.timeoutMs,
+              retries: args.retries
+            });
           }
         }
-        if (cdnUrl) {
-          patchFields.thumbnail = cdnUrl;
-        }
-      }
 
-      if (epHits > 0 && Array.isArray(video.episodes)) {
-        let epChanged = false;
-        const nextEpisodes = [];
-        for (const ep of video.episodes) {
-          const epCopy = { ...ep };
-          const srcThumb = isHuntrexusUrl(ep?.thumbnailUrl)
-            ? ep.thumbnailUrl
-            : (isHuntrexusUrl(ep?.thumbnail) ? ep.thumbnail : '');
-          if (srcThumb) {
-            const epCode = extractStreamHGCode(srcThumb) || extractStreamHGCode(ep?.videoUrl);
-            let cdnUrl = uploadedUrlCache.get(srcThumb) || '';
-            if (!cdnUrl) {
-              const dl = await downloadHuntrexusImage(srcThumb, epCode, {
+        if (epHits > 0 && Array.isArray(video.episodes)) {
+          for (const ep of video.episodes) {
+            const srcThumb = isHuntrexusUrl(ep?.thumbnailUrl)
+              ? ep.thumbnailUrl
+              : (isHuntrexusUrl(ep?.thumbnail) ? ep.thumbnail : '');
+            if (srcThumb && !uploadedUrlCache.has(srcThumb) && !epDls.has(srcThumb)) {
+              const epCode = extractStreamHGCode(srcThumb) || extractStreamHGCode(ep?.videoUrl);
+              epDls.set(
+                srcThumb,
+                await downloadHuntrexusImage(srcThumb, epCode, {
+                  timeoutMs: args.timeoutMs,
+                  retries: args.retries
+                })
+              );
+            }
+          }
+        }
+
+        return { item, docDl, epDls };
+      })
+    );
+
+    for (let j = 0; j < prefetched.length; j += 1) {
+      const idx = chunkStart + j;
+      const { item, docDl, epDls } = prefetched[j];
+      const { video, videoCode, needsDocThumb, epHits } = item;
+      const patchFields = {};
+      let hadError = false;
+      let errorMsg = '';
+
+      try {
+        if (needsDocThumb) {
+          const cacheKey = video.thumbnail || (videoCode ? `code:${videoCode}` : '');
+          let cdnUrl = cacheKey ? uploadedUrlCache.get(cacheKey) : '';
+          if (!cdnUrl) {
+            const dl =
+              docDl ||
+              (await downloadHuntrexusImage(video.thumbnail || '', videoCode, {
                 timeoutMs: args.timeoutMs,
                 retries: args.retries
-              });
-              if (dl.ok) {
-                cdnUrl = await uploadToTelegramCdn(
-                  dl.buffer,
-                  dl.contentType,
-                  `${video.title || video.id} - ${ep?.title || 'ep'}`,
-                  args.uploadKey
-                );
-                uploadedUrlCache.set(srcThumb, cdnUrl);
-                if (args.delayMs > 0) await sleep(args.delayMs);
-              } else {
-                hadError = true;
-                errorMsg = errorMsg || `epThumb fail (${ep?.title || ep?.id}): ${dl.reason}`;
-              }
-            }
-            if (cdnUrl) {
-              if (isHuntrexusUrl(epCopy.thumbnailUrl)) epCopy.thumbnailUrl = cdnUrl;
-              if (isHuntrexusUrl(epCopy.thumbnail)) epCopy.thumbnail = cdnUrl;
-              epChanged = true;
+              }));
+            if (!dl.ok) {
+              hadError = true;
+              errorMsg = `docThumb download fail: ${dl.reason}`;
+            } else {
+              cdnUrl = await uploadToTelegramCdn(dl.buffer, dl.contentType, video.title || video.id, args.uploadKey);
+              if (cacheKey) uploadedUrlCache.set(cacheKey, cdnUrl);
+              if (args.delayMs > 0) await sleep(args.delayMs);
             }
           }
-          nextEpisodes.push(epCopy);
+          if (cdnUrl) {
+            patchFields.thumbnail = cdnUrl;
+          }
         }
-        if (epChanged) {
-          patchFields.episodes = nextEpisodes;
+
+        if (epHits > 0 && Array.isArray(video.episodes)) {
+          let epChanged = false;
+          const nextEpisodes = [];
+          for (const ep of video.episodes) {
+            const epCopy = { ...ep };
+            const srcThumb = isHuntrexusUrl(ep?.thumbnailUrl)
+              ? ep.thumbnailUrl
+              : (isHuntrexusUrl(ep?.thumbnail) ? ep.thumbnail : '');
+            if (srcThumb) {
+              const epCode = extractStreamHGCode(srcThumb) || extractStreamHGCode(ep?.videoUrl);
+              let cdnUrl = uploadedUrlCache.get(srcThumb) || '';
+              if (!cdnUrl) {
+                const dl =
+                  epDls.get(srcThumb) ||
+                  (await downloadHuntrexusImage(srcThumb, epCode, {
+                    timeoutMs: args.timeoutMs,
+                    retries: args.retries
+                  }));
+                if (dl.ok) {
+                  cdnUrl = await uploadToTelegramCdn(
+                    dl.buffer,
+                    dl.contentType,
+                    `${video.title || video.id} - ${ep?.title || 'ep'}`,
+                    args.uploadKey
+                  );
+                  uploadedUrlCache.set(srcThumb, cdnUrl);
+                  if (args.delayMs > 0) await sleep(args.delayMs);
+                } else {
+                  hadError = true;
+                  errorMsg = errorMsg || `epThumb fail (${ep?.title || ep?.id}): ${dl.reason}`;
+                }
+              }
+              if (cdnUrl) {
+                if (isHuntrexusUrl(epCopy.thumbnailUrl)) epCopy.thumbnailUrl = cdnUrl;
+                if (isHuntrexusUrl(epCopy.thumbnail)) epCopy.thumbnail = cdnUrl;
+                epChanged = true;
+              }
+            }
+            nextEpisodes.push(epCopy);
+          }
+          if (epChanged) {
+            patchFields.episodes = nextEpisodes;
+          }
         }
-      }
 
-      if (Object.keys(patchFields).length > 0) {
-        await patchVideoThumbnail(video.id, patchFields, authState);
-        migrated += 1;
-        console.log(
-          `[${i + 1}/${batch.length}] OK ${video.id} | fields=${Object.keys(patchFields).join(',')} | ${video.title}`
-        );
-      } else if (hadError) {
-        failed.push({ id: video.id, title: video.title, reason: errorMsg });
-        console.log(`[${i + 1}/${batch.length}] FAIL ${video.id} | ${errorMsg} | ${video.title}`);
-      } else {
-        skipped += 1;
-      }
+        if (Object.keys(patchFields).length > 0) {
+          await patchVideoThumbnail(video.id, patchFields, authState);
+          migrated += 1;
+          console.log(
+            `[${idx + 1}/${batch.length}] OK ${video.id} | fields=${Object.keys(patchFields).join(',')} | ${video.title}`
+          );
+        } else if (hadError) {
+          failed.push({ id: video.id, title: video.title, reason: errorMsg });
+          console.log(`[${idx + 1}/${batch.length}] FAIL ${video.id} | ${errorMsg} | ${video.title}`);
+        } else {
+          skipped += 1;
+        }
 
-      if (Object.keys(patchFields).length > 0 && hadError) {
-        failed.push({ id: video.id, title: video.title, reason: `partial: ${errorMsg}` });
+        if (Object.keys(patchFields).length > 0 && hadError) {
+          failed.push({ id: video.id, title: video.title, reason: `partial: ${errorMsg}` });
+        }
+      } catch (err) {
+        failed.push({ id: video.id, title: video.title, reason: err?.message || String(err) });
+        console.log(`[${idx + 1}/${batch.length}] FAIL ${video.id} | ${err?.message || err} | ${video.title}`);
       }
-    } catch (err) {
-      failed.push({ id: video.id, title: video.title, reason: err?.message || String(err) });
-      console.log(`[${i + 1}/${batch.length}] FAIL ${video.id} | ${err?.message || err} | ${video.title}`);
     }
   }
 

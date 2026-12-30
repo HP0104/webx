@@ -80,10 +80,7 @@ export default function VideoCardItem({ video }) {
     setImgStatus(thumbnailCandidates.length > 0 ? 'loading' : 'error');
   }
 
-  const rawCandidate = thumbnailCandidates[candidateIndex] || null;
-  const activeThumbnail = rawCandidate && retryRound > 0 && /huntrexus\.com/i.test(rawCandidate)
-    ? `${rawCandidate}${rawCandidate.includes('?') ? '&' : '?'}r=${retryRound}`
-    : rawCandidate;
+  const activeThumbnail = thumbnailCandidates[candidateIndex] || null;
 
   useEffect(() => {
     if (imgStatus !== 'error' || retryRound >= 1 || !hasHuntrexusCandidate) return;
@@ -230,7 +227,7 @@ export default function VideoCardItem({ video }) {
         )}
         {activeThumbnail && imgStatus !== 'error' && (
           <img
-            key={activeThumbnail}
+            key={`${activeThumbnail}-${retryRound}`}
             src={activeThumbnail}
             alt={video.title}
             loading="lazy"
